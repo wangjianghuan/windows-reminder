@@ -53,11 +53,12 @@
 
 到 [Releases](https://github.com/wangjianghuan/windows-reminder/releases) 下载 `restreminder.exe`，**放到一个你能写文件的目录**（桌面、`D:\tools\` 都行，别放 `C:\Program Files`——那里普通用户没写权限，`config.json` 建不出来），双击它。
 
-第一次运行会发生三件事，任意一件都能让你确认「程序起来了」：
+第一次运行会发生两件事，任意一件都能让你确认「程序起来了」：
 
-1. 弹出一个控制台窗口，里面滚动着提醒日志（关掉它等于结束程序）
-2. 自动在默认浏览器打开配置页面 `http://127.0.0.1:7788`
-3. 在桌面上弹一张「提醒已启动 · 下次 16:30」的小卡片
+1. 自动在默认浏览器打开配置页面 `http://127.0.0.1:7788`
+2. 在桌面上弹一张「提醒已启动 · 下次 16:30」的小卡片
+
+**程序没有窗口**（编译成 GUI 子系统），关掉浏览器也不会影响它。想确认它在不在，看配置页顶部的运行状态（PID / 端口 / 已运行时长），或看 exe 旁边的 `restreminder.log`。
 
 首次运行还会在 exe 旁边自动生成 `config.json`，默认是 **9:00–11:00、13:30–20:30 各每 60 分钟**，跳过周末。
 
@@ -66,7 +67,7 @@
 ```bash
 restreminder.exe                     # 启动 + 打开浏览器 + 弹启动卡片
 restreminder.exe -no-browser         # 启动但不打开浏览器、不弹启动卡片
-restreminder.exe -silent             # 静默启动：连控制台窗口也藏起来（开机自启用的就是它）
+restreminder.exe -silent             # 同上（开机自启用的就是它；GUI 版已无窗口，此参数现在只是保留兼容）
 restreminder.exe -port 9000          # 换一个端口
 restreminder.exe -preview a.png      # 把当前文案渲染成 PNG 后退出（调版式用，不弹窗）
 restreminder.exe -preview b.png -preview-no-title   # 渲染「没有标题」的版式
@@ -78,11 +79,34 @@ restreminder.exe -preview c.png -preview-force      # 渲染「强制休息」�
 | 方式 | 说明 |
 |---|---|
 | **页面底部「退出程序」按钮** | 最推荐。二次确认后进程正常退出，页面会提示"可以关掉了" |
-| 控制台里按 `Ctrl+C` | 和上面等价 |
-| 关掉控制台窗口 | 直接杀进程，提醒立即停止 |
 | 任务管理器结束 `restreminder.exe` | 兜底 |
 
 **关掉浏览器标签页不会退出程序**，提醒还在继续——配置页面只是个遥控器，这正是想要的行为。
+
+> 早期版本是控制台程序，会挂一个黑窗口。那个窗口很危险：关掉它，Windows 会向进程发 `CTRL_CLOSE_EVENT`，Go 运行时把它当成 `SIGTERM`，程序就"正常退出"了，提醒也随之停止。现在整个程序没有窗口，这个问题不复存在。日志改看 `restreminder.log`。
+
+### 日志与排错
+
+程序没有窗口，所有日志写在 exe 同目录的 `restreminder.log`（超过 1MB 自动轮转成 `restreminder.log.1`）。
+
+每次启动的第一行长这样，它是排查的起点：
+
+```
+17:14:41 [提醒] ==== 启动 pid=35832 目录=C:\WINDOWS\system32 参数=[] ====
+```
+
+- **目录**是 `C:\WINDOWS\System32` 说明是**开机自启**拉起来的；是你自己的安装目录说明是**手动双击**。
+- **参数**里带 `-silent` 也是自启的特征。
+
+判断"为什么没提醒"，看这个文件就够了：
+
+| 现象 | 说明 |
+|---|---|
+| 今天的日期下**没有**启动行 | 程序压根没启动（自启没跑起来 / 被杀软拦了） |
+| 有启动行，但后面没有「已提醒」 | 到点没触发，看有没有「跳过过期提醒」 |
+| 有「提醒窗口 N 秒没有响应」 | 弹窗线程出问题了，程序会自动重启它 |
+
+启动失败（端口全被占、目录不可写等）会**弹一个错误对话框**，而不是静默退出。
 
 ### 重复双击会怎样
 
@@ -188,7 +212,7 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
     RestReminder = "<exe 全路径>" -silent
 ```
 
-- 用的是 `-silent`：登录后安静跑在后台，不弹控制台、不开浏览器、不弹启动卡片。
+- 用的是 `-silent`：登录后安静跑在后台，不开浏览器、不弹启动卡片。
 - 程序被挪到别的目录**不用手动改注册表**，每次启动都会按当前 exe 的真实路径重写。
 - 写注册表失败（被安全软件拦等）时，页面开关会**自动弹回原位**并提示原因，不会出现"显示开了其实没开"。
 - 核对是否生效：
@@ -220,14 +244,16 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
 ```bash
 git clone https://github.com/wangjianghuan/windows-reminder.git
 cd windows-reminder
-go build -o restreminder.exe .            # Windows 上双击 build.bat 等价
-go test ./...                             # 跑单元测试
+go build -ldflags="-H windowsgui" -o restreminder.exe .   # Windows 上双击 build.bat 等价
+go test ./...                                            # 跑单元测试
 ```
+
+**`-H windowsgui` 不能省。** 省略它编出来的是控制台程序，会挂一个黑窗口；而关掉那个窗口会让 Windows 发送 `CTRL_CLOSE_EVENT`，Go 运行时视同 `SIGTERM`，程序就这么退出了（提醒也随之停止）。开发时想看实时日志可以故意不省略，当作调试模式。
 
 交叉编译（在 macOS / Linux 上产出 Windows 版）：
 
 ```bash
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o restreminder.exe .
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H windowsgui" -o restreminder.exe .
 ```
 
 改完 `web/index.html` 不需要额外打包步骤——它通过 `//go:embed` 编进二进制，重新 `go build` 就生效。
@@ -320,7 +346,8 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o restreminder.ex
 | `notify_other.go` / `preview_other.go` | 其他平台降级 | `//go:build` 编译标签 |
 | `browser_*.go` | 打开浏览器 | 平台相关代码拆分 |
 | `autostart_windows.go` | 开机自启 | `syscall` 调 advapi32 写注册表、UTF16、错误码判断 |
-| `console_windows.go` | 双击时停住窗口 / 静默时藏窗口 | `GetConsoleProcessList`、`GetConsoleWindow`、`ShowWindow` |
+| `console_windows.go` | 启动失败的可见提示 / 遗留的控制台工具函数 | `GetConsoleWindow`、`MessageBoxW`、`GetConsoleProcessList` |
+| `logging.go` | 日志落盘到 `restreminder.log` | `io.MultiWriter`、按大小轮转 |
 | `web/index.html` | 配置页面 | 原生 JS + `fetch`、事件委托、模态弹窗、编译时嵌入二进制 |
 | `schedule_test.go` | 单元测试 | `go test`、表驱动测试、时间边界 |
 
@@ -328,7 +355,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o restreminder.ex
 
 - **`listenFirstFree`（`main.go`）**：不用 `srv.ListenAndServe()` 直接起服务，而是先自己 `net.Listen` 拿到端口。因为 `ListenAndServe` 只能在 goroutine 里报错，失败了只能 `log.Fatalf` 把进程瞬间杀掉——双击启动时就是"窗口闪一下没了"。先 listen 才能分清三种情况：端口空着（正常启动）、端口上是自己（打开已有页面后退出）、端口被别人占（往后顺延）。
 - **`probeSelf`**：靠 `GET /api/status` 里的 `"app": "restreminder"` 字段认亲。没有这个字段就没法区分"自己的另一个实例"和"别的程序占了端口"，而这两种情况的正确处理方式完全相反。
-- **`holdIfDoubleClicked`**：`GetConsoleProcessList` 返回挂在当前控制台上的进程数。双击 exe 时系统给它新建独占控制台（`n == 1`），从 cmd/PowerShell 里运行时 shell 和程序共用（`n >= 2`）。只在双击场景才 `ReadString('\n')` 停住窗口，不打扰命令行用户。
+- **`holdIfDoubleClicked`**：`GetConsoleProcessList` 返回挂在当前控制台上的进程数。GUI 版没有控制台，这个值恒为 0，所以它不会拦任何东西——保留只是为了有人把它重新编成控制台版本时不至于丢提示。
 - **`/api/shutdown` + `shutdownCh`**：页面按钮 → POST → `close(shutdownCh)` → 主流程 `select` 收到 → `srv.Shutdown` → `os.Exit(0)`。最后那个 `os.Exit(0)` 不能省：弹窗线程可能还阻塞在 `GetMessage` 消息循环里，`Shutdown` 管不到它。
 - **`NextReminder`（`schedule.go`）**：不是简单算"下一个整点"，而是从今天开始逐天展开每个时段的点集，取第一个大于当前时刻的。跨天、跨周末、多时段混排都正确。它**同时返回产生这个点的时段**——每段可以有自己的文案，光有时间定位不到该弹哪句话。
 - **`anchorPos`**：九个锚点共用一套坐标算法。位图比卡片四周各大一圈 `margin`（留给阴影），所以要把「卡片想去的屏幕位置」减掉内部偏移才是位图左上角；工作区用 `SystemParametersInfo(SPI_GETWORKAREA)` 取，天然避开任务栏。
@@ -341,7 +368,8 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o restreminder.ex
 - **标题留空是"不要标题"而不是"回落默认"**：`Normalize()` 故意不给 `title` 填默认值，`drawTexts` 见到空标题整块跳过，`layoutFor` 把正文顶部从 `bodyTop`(46) 提到 `titleTop`(18)、卡片下限从 76 降到 52。三处必须一起改，否则会出现"没有标题但那行还空着"的怪卡片。
 - **`Interval == 0` = 仅一次**：没有额外加 `once` 布尔字段。`PointsOn` 见到 `Once()` 直接返回 `[Start]`，`Validate` 只拒绝负数。一个零值就表达了"只响一次"。
 - **开机自启在 `Store.Set` 里做，不在 HTTP handler 里做**：写注册表是配置的副作用，放在 `Set` 里才能保证"注册表写失败 → 内存配置不变 → 页面开关弹回原位"。顺序很关键：先写注册表，成功了才改内存、才落盘。
-- **`-silent` 只做 `ShowWindow(SW_HIDE)`，而不是用 `-H windowsgui` 重编**：后者根本没有控制台，出错时用户连一句提示都看不到。藏起来的窗口在 `fatal()` 里会先 `showConsole()` 翻出来，错误信息照常可见。
+- **必须是 `-H windowsgui`，不能用控制台子系统**：控制台程序会挂一个黑窗口，而关掉那个窗口时 Windows 会往进程发 `CTRL_CLOSE_EVENT`，Go 运行时把它映射成 `SIGTERM`——`main` 里正监听着它，于是走"优雅退出"，程序干干净净地停了，用户以为只是关了个窗口。既然这个窗口的唯一作用是看日志，而日志已经落盘，那就干脆不要窗口。代价是没有控制台可看，所以 `fatal()` 改成：有控制台就翻出来并停住，没有就弹 MessageBox——否则双击失败就是"点了没反应"。
+- **日志写入必须把文件放 `io.MultiWriter` 第一位并吞掉 stderr 错误**：`io.MultiWriter` 遇到第一个报错的 writer 就会中止后续写入。GUI 程序没有控制台，`os.Stderr` 写入必然失败，如果顺序反了（或没包一层忽略错误），日志会连文件都进不去。
 - **Win32 动态调用的一个坑**：`DrawTextW` 属于 `user32.dll`，不属于 `gdi32.dll`。用 `LazyProc.Call` 调挂错 DLL 的函数会 panic，而这个 panic 会被窗口过程里的 `recover` 吃掉，症状是"卡片画了一半、后面的内容全没了"。所以 `recover` 里必须把 panic 打进日志，否则等于把错误藏起来。
 - **GDI 对象必须先"选回旧的"再删**：还选在 DC 里的画笔/画刷 `DeleteObject` 删不掉，会泄漏句柄。`draw()` 结尾把 `oldBrush` / `oldPen` 重新选回去再删。
 - **调试时怎么不用人眼验证**：`PrintWindow(hwnd, memDC, 2)` 能把窗口内容抓进内存位图，再用 `GetDIBits` 取像素，在没有截图权限的环境里也能确认渲染结果；调版式时更快的办法是 `-preview`，它走的是和弹窗完全相同的绘制代码。
@@ -359,11 +387,11 @@ go test ./...
 - 弹窗固定弹在**主屏**，多显示器时不会跟着鼠标所在屏幕走。
 - 弹窗停留时间可配，但**没有"稍后提醒"**（延后 5 分钟再来一次）。
 - 「强制休息」只是让卡片赖在屏幕上**关不掉**，它不锁键鼠、不挡输入，想无视的话照样能继续干活。真要强制，配 60 秒以上更有效。
-- 强制休息期间如果程序被结束（任务管理器 / 关控制台），卡片会跟着消失，这是唯一能提前关掉它的办法。
+- 强制休息期间如果程序被结束（任务管理器），卡片会跟着消失，这是唯一能提前关掉它的办法。
 - 程序退出后提醒即停止，需要常驻就开开机自启。
 - 开机自启只在当前用户登录后生效，且必须是同一个 Windows 账户。
 - 配置页面只监听 `127.0.0.1`，不对外暴露，也无法远程改配置。
-- 双击运行会带一个控制台窗口（显示日志，也是"程序在跑"的直观标志）。不想要它可以用 `-silent` 藏起来，或用 `go build -ldflags="-H windowsgui"` 编成无窗口版本——代价是看不到日志，且**启动失败时不会有任何提示**。
+- 程序**没有窗口**，启动后不会有任何可见的东西留在任务栏（只有配置页和到点弹出的卡片）。日志在 exe 旁边的 `restreminder.log`，启动失败会弹错误对话框。
 
 ## License
 

@@ -121,6 +121,10 @@ const (
 
 	translucent = 1 // SetBkMode(TRANSPARENT)
 
+	// 等 UI 线程响应通知请求的上限。正常是毫秒级，这里留足余量；
+	// 它的作用不是"计时"，而是万一 UI 线程僵住时别把调度循环一起拖死。
+	notifyTimeout = 15 * time.Second
+
 	// ---- 版式，全部是 96dpi 下的逻辑像素，实际尺寸乘 DPI 缩放 ----
 	cardW      = 340.0 // 卡片宽
 	cardH      = 96.0  // 卡片默认高度（实际按文字量自适应）
@@ -225,8 +229,13 @@ type popupReq struct {
 }
 
 var (
-	uiOnce sync.Once
-	uiCh   = make(chan popupReq, 8)
+	uiCh = make(chan popupReq, 8)
+
+	// uiAlive 记录 UI 线程是否还在正常工作。正常情况下它从启动到进程结束
+	// 都不会退出，所以这个标志一直是 true；一旦 notify 判定超时，说明线程
+	// 已经僵住，把它置回 false，下一次提醒就会重新拉起一个。
+	uiMu    sync.Mutex
+	uiAlive bool
 
 	className = utf16Ptr("XiaoBuRestReminderWnd")
 
@@ -264,6 +273,24 @@ func rgb(r, g, b uint32) uintptr {
 	return uintptr(r | g<<8 | b<<16)
 }
 
+// ensureUI 保证有一个 UI 线程在跑。用标志位而不是 sync.Once，
+// 是为了在判定线程僵住之后还能重新拉起一个——否则一次僵死就等于
+// 这个进程彻底不再提醒，只能靠人工重启。
+func ensureUI() {
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	if !uiAlive {
+		uiAlive = true
+		go uiThread()
+	}
+}
+
+func markUIStalled() {
+	uiMu.Lock()
+	uiAlive = false
+	uiMu.Unlock()
+}
+
 // notify 把请求丢给常驻的 UI 线程，等窗口创建成功就算发送完成（不等用户关闭）。
 // position 决定卡片停在工作区的哪个位置，空字符串等价于屏幕正中。
 // closeAfterS 是卡片停留几秒后自动关闭（<=0 时用默认值）。
@@ -273,7 +300,7 @@ func rgb(r, g, b uint32) uintptr {
 // 连点两次「试一下」就会觉得卡住。这里发的是自定义的 wmSupersede，
 // 因为 WM_CLOSE 在强制休息期间是被无视的。
 func notify(title, msg, position string, closeAfterS int, force bool) error {
-	uiOnce.Do(func() { go uiThread() })
+	ensureUI()
 
 	if h := atomic.LoadUintptr(&curHwnd); h != 0 {
 		pPostMessageW.Call(h, wmSupersede, 0, 0)
@@ -289,7 +316,21 @@ func notify(title, msg, position string, closeAfterS int, force bool) error {
 	default:
 		return fmt.Errorf("待显示的提醒过多，已丢弃这一条")
 	}
-	return <-req.done
+
+	// 必须带超时。若 UI 线程已经卡死（见 uiThread 里的说明），
+	// 无超时的等待会把调用方——也就是整个调度循环——永久钉死：
+	// 进程还在、网页还能打开，但从此一个提醒都不会响。
+	select {
+	case err := <-req.done:
+		return err
+	case <-time.After(notifyTimeout):
+		// 标记线程已僵死，下一次提醒会重新拉起一个；
+		// 本次这条就放弃了，总比把调度循环钉死、从此再也不提醒要好。
+		markUIStalled()
+		log.Printf("提醒窗口 %d 秒没有响应，已标记 UI 线程重启，本次提醒跳过",
+			int(notifyTimeout/time.Second))
+		return fmt.Errorf("提醒窗口 %d 秒没有响应，已跳过本次提醒", int(notifyTimeout/time.Second))
+	}
 }
 
 // uiThread 常驻，串行处理通知请求：一个窗口关掉才显示下一个，
@@ -297,6 +338,7 @@ func notify(title, msg, position string, closeAfterS int, force bool) error {
 func uiThread() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	defer markUIStalled() // 线程一旦退出就允许重新拉起
 
 	// 用 GetDeviceCaps(LOGPIXELSX) 取 DPI：Win2000 起就有，
 	// 比 Win10 才有的 GetDpiForSystem 兼容性好得多。
@@ -310,8 +352,18 @@ func uiThread() {
 	registerClass()
 
 	for req := range uiCh {
-		req.done <- showPopup(req.title, req.msg, req.position, req.closeAfterS, req.force)
-		messageLoop() // 阻塞到窗口被销毁
+		err := showPopup(req.title, req.msg, req.position, req.closeAfterS, req.force)
+		req.done <- err
+		// 只有窗口真的建起来了才进消息循环——它与那个具体窗口同生共死，
+		// 靠 WM_DESTROY 里的 PostQuitMessage 退出。
+		//
+		// 这里以前是无条件调用 messageLoop()，于是 showPopup 失败（创建窗口失败、
+		// 绘制失败）时会去等一个根本不存在的窗口的消息：GetMessage 永远不返回，
+		// UI 线程就此僵住，后面的提醒全部排队等死。表现为「进程还在、网页能打开，
+		// 但再也不弹」。
+		if err == nil {
+			messageLoop() // 阻塞到窗口被销毁
+		}
 	}
 }
 

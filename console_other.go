@@ -2,6 +2,8 @@
 
 package main
 
+import "fmt"
+
 // 非 Windows 平台在终端里运行，窗口不会自己消失，不需要停住。
 func holdIfDoubleClicked() {}
 
@@ -9,3 +11,6 @@ func holdIfDoubleClicked() {}
 func hideConsole() {}
 
 func showConsole() {}
+
+// 终端里本来就能看到报错，直接打出来即可。
+func showFatalMessage(msg string) { fmt.Println(msg) }

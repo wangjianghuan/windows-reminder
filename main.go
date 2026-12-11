@@ -50,8 +50,9 @@ type StatusResp struct {
 }
 
 func main() {
-	log.SetFlags(log.Ltime | log.Lmsgprefix)
-	log.SetPrefix("[提醒] ")
+	// 日志同时落一份到 exe 旁边的 restreminder.log。
+	// 静默启动（开机自启）时控制台是隐藏的，没有这个文件就完全无从排查。
+	setupLog()
 
 	port := flag.Int("port", 0, "配置页面端口，覆盖配置文件中的设置")
 	noBrowser := flag.Bool("no-browser", false, "启动时不自动打开浏览器")
@@ -62,6 +63,10 @@ func main() {
 	pvNoTitle := flag.Bool("preview-no-title", false, "配合 -preview：渲染不带标题的卡片")
 	pvForce := flag.Bool("preview-force", false, "配合 -preview：渲染强制休息的卡片（底部带倒计时）")
 	flag.Parse()
+
+	// 每次启动留一道分隔线：万一哪天又不提醒了，翻日志第一眼就能看出
+	// 「今天到底有没有启动过」，而不用靠猜。
+	log.Printf("==== 启动 pid=%d 目录=%s 参数=%v ====", os.Getpid(), mustWd(), os.Args[1:])
 
 	if *silent {
 		// 开机自启时由注册表拉起，屏幕上不该出现任何东西
@@ -281,10 +286,10 @@ func probeSelf(port int) bool {
 
 // fatal 打印错误后退出。双击启动时会把窗口停住，防止错误提示一闪而过。
 func fatal(format string, args ...any) {
-	// -silent 启动时控制台是藏起来的，出了错必须翻出来，否则用户只会看到"程序没反应"
-	showConsole()
 	log.Printf("启动失败："+format, args...)
-	holdIfDoubleClicked()
+	// 有控制台时翻出来并停住；GUI 版没有控制台，改弹错误对话框，
+	// 否则双击失败就是"点了没反应"，谁也查不出原因。
+	showFatalMessage(fmt.Sprintf(format, args...))
 	os.Exit(1)
 }
 

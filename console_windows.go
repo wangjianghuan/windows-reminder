@@ -14,11 +14,16 @@ var (
 	pGetConsoleWindow      = kernel32.NewProc("GetConsoleWindow")
 	// 名字带 Call 后缀，避免和 notify_windows.go 里的 pShowWindow 撞车
 	pShowWindowCall = user32.NewProc("ShowWindow")
+	pMessageBoxW    = user32.NewProc("MessageBoxW")
 )
 
 const (
 	swHide       = 0
 	swShowNormal = 1
+
+	mbIconError     = 0x00000010
+	mbSetForeground = 0x00010000
+	mbTopmost       = 0x00040000
 )
 
 // consoleHidden 记录控制台是不是被我们藏起来了。
@@ -67,4 +72,25 @@ func holdIfDoubleClicked() {
 	}
 	fmt.Print("\n按回车键关闭此窗口……")
 	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+}
+
+// showFatalMessage 把启动失败的原因摆到人眼前。
+//
+// 有控制台：翻出来（-silent 时被藏过），双击的情况下再停住等回车。
+// 没有控制台：弹一个 MessageBox。
+//
+// 后者是 GUI 版的常态——双击一个没有窗口的程序、失败了却又什么都没显示，
+// 用户只会以为"点了没反应"，这正是最难排查的一类反馈。
+func showFatalMessage(msg string) {
+	if h, _, _ := pGetConsoleWindow.Call(); h != 0 {
+		showConsole()
+		holdIfDoubleClicked()
+		return
+	}
+	title := utf16Ptr("休息提醒 · 启动失败")
+	body := utf16Ptr(msg)
+	pMessageBoxW.Call(0,
+		uintptr(unsafe.Pointer(body)),
+		uintptr(unsafe.Pointer(title)),
+		mbIconError|mbTopmost|mbSetForeground)
 }
