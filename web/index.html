@@ -362,6 +362,14 @@ textarea{min-height:62px;line-height:1.55}
       </div>
       <label class="switch"><input type="checkbox" id="forceRest"><span class="track"></span></label>
     </div>
+
+    <div class="opt-row">
+      <div class="opt-txt">
+        <div class="opt-name">蚂蚁爬屏</div>
+        <div class="opt-desc">提醒时叠一层全屏透明蚂蚁，从四边爬满屏幕；鼠标完全穿透，不挡打字，卡片消失时一起淡出</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="ants"><span class="track"></span></label>
+    </div>
   </section>
 
 </div>
@@ -658,6 +666,7 @@ textarea{min-height:62px;line-height:1.55}
     $('weekdaysOnly').checked = !!c.weekdaysOnly;
     $('autoStart').checked = !!c.autoStart;
     $('forceRest').checked = !!c.forceRest;
+    $('ants').checked = c.ants !== false; // 老配置没有这个字段时默认开
     $('closeAfter').value = c.closeAfter || 6;
     syncForceText();
     if (!c.position) c.position = 'center';
@@ -673,6 +682,7 @@ textarea{min-height:62px;line-height:1.55}
     c.message = $('message').value.trim();
     c.weekdaysOnly = $('weekdaysOnly').checked;
     c.forceRest = $('forceRest').checked;
+    c.ants = $('ants').checked;
     c.position = state.cfg.position || 'center';
     var sec = parseInt($('closeAfter').value, 10);
     c.closeAfter = (isNaN(sec) || sec < 1) ? 6 : sec;
@@ -752,7 +762,7 @@ textarea{min-height:62px;line-height:1.55}
       var r = await fetch('/api/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: title, message: message, position: state.cfg.position })
+        body: JSON.stringify({ title: title, message: message, position: state.cfg.position, ants: $('ants').checked })
       });
       if (!r.ok) {
         var j = await r.json().catch(function(){ return {}; });
@@ -841,6 +851,19 @@ textarea{min-height:62px;line-height:1.55}
     var sec = $('closeAfter').value || 6;
     say(want ? '已开启强制休息：卡片会停留满 ' + sec + ' 秒才消失，期间点不掉'
              : '已关闭强制休息：卡片可以点掉，到时间也会自动消失', 'ok');
+  });
+
+  $('ants').addEventListener('change', async function(){
+    var el = this, want = el.checked, before = !!state.cfg.ants;
+    state.cfg.ants = want;
+    var ok = await save(true);
+    if (!ok) {
+      el.checked = before;
+      state.cfg.ants = before;
+      return;
+    }
+    say(want ? '已开启蚂蚁爬屏：下次提醒会从四边爬满蚂蚁，不挡操作'
+             : '已关闭蚂蚁爬屏：提醒恢复成只有卡片', 'ok');
   });
 
   $('closeAfter').addEventListener('change', function(){

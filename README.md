@@ -44,6 +44,7 @@
 | 九个弹窗位置 | 屏幕九宫格的任意一格，相对工作区计算，天然避开任务栏 |
 | 停留时长可调 | 弹窗显示 1~300 秒后自动消失，默认 6 秒；点一下卡片可以立即关掉 |
 | 强制休息 | 打开后卡片**点不掉、也关不掉**，底部走倒计时，必须等时间走完；期间每秒把自己抬回最上层 |
+| 蚂蚁爬屏 | 可选叠加一层全屏透明窗口，120 只写实蚂蚁从四边爬满屏幕；**鼠标完全穿透**，不挡打字，卡片消失时一起淡出 |
 | 工作日模式 | 跳过周六周日 |
 | 开机自启 | 页面上一个开关，写当前用户注册表，不需要管理员权限 |
 | 配置热生效 | 页面保存即生效，记事本改 `config.json` 才需要重启 |
@@ -72,6 +73,7 @@ restreminder.exe -port 9000          # 换一个端口
 restreminder.exe -preview a.png      # 把当前文案渲染成 PNG 后退出（调版式用，不弹窗）
 restreminder.exe -preview b.png -preview-no-title   # 渲染「没有标题」的版式
 restreminder.exe -preview c.png -preview-force      # 渲染「强制休息」的版式（底部带倒计时）
+restreminder.exe -preview-ants ants.png             # 渲染蚂蚁爬屏的效果图后退出（不碰注册表）
 ```
 
 ### 怎么退出
@@ -181,6 +183,7 @@ restreminder.exe -preview c.png -preview-force      # 渲染「强制休息」�
 | 弹窗位置 | 见上一节 |
 | 弹窗停留时间 | 到点弹出的卡片显示几秒后自动消失，1 ~ 300 秒，默认 6 秒。随时点卡片可以立即关闭 |
 | 强制休息 | 见下一节。打开后「停留时间」就变成「必须待满多久」 |
+| 蚂蚁爬屏 | 见再下一节。卡片弹出时再叠一层爬满屏幕的透明蚂蚁 |
 
 ### 强制休息
 
@@ -204,6 +207,24 @@ restreminder.exe -preview c.png -preview-force      # 渲染「强制休息」�
 - 仍然不会阻止你切走窗口、也不会拦截键鼠——它只是「赖在屏幕上」，不是锁屏。真需要跳过时，把页面上的开关关掉即可（改配置不影响已经弹出的那张卡，它还是会走完自己的倒计时）。
 - 程序自己的「换掉当前卡片」走的是自定义消息 `WM_APP+1`，所以连点两次「试一下」仍然立刻换成新的，不会因为上一张是强制休息就卡住。
 - 「试一下」也按当前配置走：开着强制休息时，试弹出来的那张同样关不掉。想先看看效果，把停留时间调到 5 秒再点。
+
+### 蚂蚁爬屏
+
+打开开关后，每次提醒会在卡片之上再铺一层**全屏透明窗口**：120 只写实蚂蚁从屏幕四边陆续爬进来，弯弯曲曲地游走到屏幕中间，最后整层淡出。
+
+![蚂蚁爬屏](docs/ants-preview.png)
+
+| 行为 | 说明 |
+|---|---|
+| 鼠标 | **完全穿透**（`WS_EX_TRANSPARENT`），蚂蚁盖住的地方照样能点下面的窗口、照样打字 |
+| 键盘焦点 | 不抢焦点、不进任务栏，和卡片一样安静 |
+| 消失时机 | 和卡片**绑定**：卡片到点关闭 / 被点掉 / 被新提醒顶替，蚂蚁层一起销毁；最后 0.9 秒淡出 |
+| 强制休息 | 两者可以叠加：强制休息期间卡片关不掉，蚂蚁也一直在；心跳把卡片抬回顶层后会再把蚂蚁抬一次，保证蚂蚁始终在卡片上面 |
+| 性能 | 25fps，蚂蚁贴图预先渲染成 16 朝向 × 2 步态；每帧只做贴图 blit，不做三角函数或旋转计算 |
+
+蚂蚁的形体（头/胸/腹三节、六条腿、两根触角、复眼高光）是逐像素用 SDF 算出来的，16 个朝向之间切换肉眼看不到跳变。移动速度按屏幕宽度缩放，所以 1080p 和笔记本屏幕上都能在提醒的几秒内从边缘爬到中间。
+
+想只调蚂蚁不看卡片，用 `-preview-ants ants.png` 出一张效果图（不启动服务、不碰注册表）。
 
 开机自启写入的是：
 
@@ -288,6 +309,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H windowsgui" -o r
   "position": "center",
   "closeAfter": 6,
   "forceRest": false,
+  "ants": true,
   "port": 7788,
   "windows": [
     { "start": "09:00", "end": "11:00", "interval": 60, "message": "上午场：喝杯水，起来走两步。" },
@@ -305,6 +327,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H windowsgui" -o r
 | `position` | 弹窗位置，九个取值见下；缺省或写错按 `center` 处理 |
 | `closeAfter` | 弹窗停留几秒后自动关闭，1 ~ 300；缺省或填 0 按 6 秒处理 |
 | `forceRest` | `true` 时进入强制休息：卡片在 `closeAfter` 走完前点不掉、关不掉；缺省按 `false` |
+| `ants` | `true` 时叠加蚂蚁爬屏；**缺省按 `true`**，明确写 `false` 才关闭 |
 | `title` / `message` | **默认**标题和正文，时段没单独填时用它；`title` 为空则弹窗不显示标题 |
 | `port` | 配置页面端口；被占用会自动顺延，也可用 `-port` 指定 |
 | `windows` | 时段列表，可以配任意多段 |
@@ -342,6 +365,10 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H windowsgui" -o r
 | `schedule.go` | 时刻计算 + 调度循环 | `time` 包、`time.Ticker`、`select`、channel 传信号 |
 | `notify_windows.go` | 窗口、GDI 文字、分层窗口合成 | `syscall` 调 user32/gdi32、`runtime.LockOSThread`、`NewCallback`、`UpdateLayeredWindow` |
 | `popup_render.go` | 卡片像素渲染 | 有符号距离场（SDF）、抗锯齿覆盖率、预乘 alpha 合成 |
+| `ants_core.go` | 蚂蚁运动模型 | 伪随机游走、边界回转、淡入淡出曲线 |
+| `ants_render.go` | 蚂蚁贴图预渲染 + blit | SDF 画椭圆/线段、16 朝向 × 2 步态预烘焙、预乘 alpha 合成 |
+| `ants_windows.go` | 全屏透明蚂蚁层 | `WS_EX_TRANSPARENT` 鼠标穿透、分层窗口动画、GDI 资源生命周期 |
+| `ants_preview.go` | `-preview-ants` 出图 | 离屏渲染蚂蚁画面 + `image/png` |
 | `preview_windows.go` | `-preview` 出图 | DIB 渲染 + 反预乘 + `image/png` |
 | `notify_other.go` / `preview_other.go` | 其他平台降级 | `//go:build` 编译标签 |
 | `browser_*.go` | 打开浏览器 | 平台相关代码拆分 |
@@ -362,6 +389,11 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H windowsgui" -o r
 - **新提醒顶掉旧提醒**：发出请求前先给正在显示的窗口 `PostMessage(WM_APP+1)`。否则新提醒要排队等上一条自己消失（也许你还把它配成了 30 秒），连点两次「试一下」会以为程序卡了。这里必须用自定义消息而不是 `WM_CLOSE`：强制休息期间 `WM_CLOSE` 是被无视的，用它就换不掉卡片了。
 - **停留时长用 `SetTimer` 挂在窗口句柄上，而不是 `time.AfterFunc`**：窗口被点掉、或被下一条提醒顶掉时，定时器随窗口一起失效，不会出现"窗口早没了，5 秒后还有 goroutine 来 `DestroyWindow`"的错配。秒数由 `closeAfter` 决定，`WM_TIMER` 收到就关窗。
 - **强制休息是"窗口过程里拒绝 + 定时器强行关门"**：`WM_LBUTTONUP` / `WM_CLOSE` 在 `curForce` 为真时直接 `return 0`，唯一的出口是 `timerClose` 到点后自己 `DestroyWindow`。另开一个 500ms 的 `timerTick` 做两件事：算出剩余秒数、变了就重绘那一行小字；调 `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)` 把自己挪回置顶组第一位。两个定时器用 `wParam` 区分（1 / 2），不能一起当"到点关闭"处理。
+- **蚂蚁层是独立的第二个分层窗口**：用独立窗口类而不是复用卡片的，是因为卡片的 `WM_CLOSE` / `WM_LBUTTONUP` 有强制休息逻辑，蚂蚁层必须一概忽略。它带 `WS_EX_TRANSPARENT`，鼠标事件直接穿到下面的窗口；没有自己的存活理由，销毁统一挂在卡片的 `WM_DESTROY` 上——到点、点掉、被顶替三条路径自动都覆盖到。
+- **蚂蚁动画靠"预烘焙贴图"而不是每帧旋转**：16 个朝向 × 2 个步态，全部用 SDF 提前算成 44×44 的预乘 alpha 贴图。25fps 时每只蚂蚁只是选一张图 blit 上去，不需要逐像素三角函数；这也是 120 只蚂蚁铺满 1080p 还能保持低 CPU 的原因。
+- **蚂蚁速度按屏幕宽度缩放**：固定 px/s 会让大屏上 6 秒的提醒只爬满屏幕边缘一圈。速度系数取 `屏幕宽度/1200` 并夹在 0.6~2.2，保证不同分辨率下都能在提醒结束前爬到中间。
+- **强制休息时两个 TOPMOST 窗口的 Z 序**：卡片心跳调 `SetWindowPos(HWND_TOPMOST)` 会把自己挪到置顶组第一位，把蚂蚁压在下面。所以每次抬完卡片必须紧接着再抬一次蚂蚁——两个都置顶时，**后抬的在上**。
+- **预览模式绝不写注册表**：`-preview` / `-preview-ants` 用的是临时 exe，如果照常执行"按当前 exe 路径重写开机启动项"，跑一次预览就会把自启指向那个临时文件。自启同步必须放在预览分支之后。
 - **5 秒轮询而不是精确 timer**：为了兼容系统休眠唤醒导致的时间跳变，代价是最多晚 5 秒。`catchUpWindow = 10 分钟`：错过太久的提醒不补发，否则午休回来会突然弹一堆。
 - **弹窗是分层窗口**：阴影、圆角、圆形图标全在 `popup_render.go` 里逐像素算有符号距离再转覆盖率，所以边缘是抗锯齿的；纯 GDI 的 `RoundRect` 只能画硬锯齿。文字仍交给 `DrawTextW`——小字号下 ClearType 比任何自绘方案都清晰，代价是 GDI 会写坏 alpha 字节，画完要按覆盖率回填。
 - **卡片高度按文案自适应**：先用 `DrawTextW(..., DT_CALCRECT)` 量出正文在给定宽度下占几行，再决定卡片高度，否则一行字的文案下面会挂一大片白。
@@ -380,7 +412,7 @@ GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H windowsgui" -o r
 go test ./...
 ```
 
-覆盖时刻计算、跨周末、多时段文案归属、默认文案回落、**仅一次（`interval: 0`）**、**空标题**、超长/非法配置拒绝等边界。
+覆盖时刻计算、跨周末、多时段文案归属、默认文案回落、**仅一次（`interval: 0`）**、**空标题**、超长/非法配置拒绝、蚂蚁出生在屏幕外、长时间游走不越界、朝向分档、淡入淡出曲线、贴图确实画出蚂蚁等边界。
 
 ## 已知限制
 

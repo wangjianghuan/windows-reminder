@@ -62,6 +62,7 @@ func main() {
 	pvTitle := flag.String("preview-title", "", "配合 -preview：用指定的标题渲染")
 	pvNoTitle := flag.Bool("preview-no-title", false, "配合 -preview：渲染不带标题的卡片")
 	pvForce := flag.Bool("preview-force", false, "配合 -preview：渲染强制休息的卡片（底部带倒计时）")
+	previewAnts := flag.String("preview-ants", "", "把蚂蚁爬屏渲染成一张 PNG 后退出（调贴图用）")
 	flag.Parse()
 
 	// 每次启动留一道分隔线：万一哪天又不提醒了，翻日志第一眼就能看出
@@ -81,16 +82,17 @@ func main() {
 
 	cfg := store.Get()
 
-	// 配置文件可能被整个目录拷到别的地方，注册表里的路径就过期了。
-	// 每次启动按当前 exe 的真实路径重写一遍，代价是几毫秒，省掉「明明开了自启却不生效」。
-	if cfg.AutoStart {
-		if err := applyAutoStart(true); err != nil {
-			log.Printf("开机启动项同步失败：%v", err)
-		} else if cmd, ok := currentAutoStart(); ok {
-			log.Printf("开机启动已开启：%s", cmd)
-		}
-	}
+	// 预览模式是开发工具：出完图就退出，绝不能碰注册表。
+	// 否则用临时 exe 跑一次 -preview 就会把开机启动项指到那个临时文件上。
+	previewMode := *previewAnts != "" || *preview != ""
 
+	if *previewAnts != "" {
+		if err := writeAntsPreviewPNG(*previewAnts, *scale); err != nil {
+			fatal("生成蚂蚁预览失败：%v", err)
+		}
+		log.Printf("已生成蚂蚁预览：%s", *previewAnts)
+		return
+	}
 	if *preview != "" {
 		title := cfg.Title
 		switch {
@@ -105,6 +107,18 @@ func main() {
 		log.Printf("已生成预览：%s", *preview)
 		return
 	}
+
+	// 配置文件可能被整个目录拷到别的地方，注册表里的路径就过期了。
+	// 每次启动按当前 exe 的真实路径重写一遍，代价是几毫秒，省掉「明明开了自启却不生效」。
+	// 必须在预览分支之后：预览用的临时 exe 不该把自己写成开机启动项。
+	if cfg.AutoStart && !previewMode {
+		if err := applyAutoStart(true); err != nil {
+			log.Printf("开机启动项同步失败：%v", err)
+		} else if cmd, ok := currentAutoStart(); ok {
+			log.Printf("开机启动已开启：%s", cmd)
+		}
+	}
+
 	if *port > 0 && *port != cfg.Port {
 		cfg.Port = *port
 		if err := store.Set(cfg); err != nil {
@@ -169,7 +183,8 @@ func main() {
 		// 这张卡永远不强制休息——它只是告知"我起来了"，不该挡着人。
 		if cfg.Enabled {
 			if next, _, ok := NextReminder(cfg, time.Now()); ok {
-				if err := notify("提醒已启动", "下次提醒 "+next.Format("15:04"), cfg.Position, cfg.CloseAfter, false); err != nil {
+				// 启动提示只是"我起来了"的即时反馈，不叠蚂蚁层
+				if err := notify("提醒已启动", "下次提醒 "+next.Format("15:04"), cfg.Position, cfg.CloseAfter, false, false); err != nil {
 					log.Printf("启动提示卡片没能弹出来：%v", err)
 				}
 			}
@@ -317,6 +332,8 @@ func printTodaySchedule(cfg Config) {
 	if cfg.ForceRest {
 		log.Printf("强制休息：开启，卡片会停留 %d 秒，期间点不掉也关不掉", cfg.CloseAfter)
 	}
+	log.Printf("蚂蚁爬屏：%s（%d 只，鼠标穿透，跟随卡片消失）",
+		map[bool]string{true: "开启", false: "关闭"}[cfg.Ants], antCount)
 	if next, win, ok := NextReminder(cfg, time.Now()); ok {
 		log.Printf("下一次：%s → %s", next.Format("01-02 15:04"), win.ResolveMessage(cfg.Message))
 	}
@@ -401,6 +418,7 @@ func handleTest(store *Store) http.HandlerFunc {
 		Title    string `json:"title"`
 		Message  string `json:"message"`
 		Position string `json:"position"`
+		Ants     *bool  `json:"ants"` // 页面可以临时覆盖，不传则用当前配置
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -429,14 +447,18 @@ func handleTest(store *Store) http.HandlerFunc {
 			pos = cfg.Position
 		}
 
+		ants := cfg.Ants
+		if req.Ants != nil {
+			ants = *req.Ants
+		}
 		// 「试一下」按当前配置的真实行为弹：开了强制休息就真的关不掉，
 		// 否则用户永远看不到这个模式长什么样。想快速摆脱它，把时长调小再试。
-		if err := notify(title, msg, pos, cfg.CloseAfter, cfg.ForceRest); err != nil {
+		if err := notify(title, msg, pos, cfg.CloseAfter, cfg.ForceRest, ants); err != nil {
 			log.Printf("测试通知失败：%v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		log.Printf("已发送测试通知（%s）：%s", positionLabel(pos), msg)
+		log.Printf("已发送测试通知（%s，蚂蚁爬屏=%v）：%s", positionLabel(pos), ants, msg)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }

@@ -87,6 +87,10 @@ type Config struct {
 	// 强制休息：卡片在停留时间走完之前关不掉（点不掉、也不接受关闭消息），
 	// 并且每秒把自己重新抬回最上层，避免被别的置顶窗口盖住。
 	ForceRest bool `json:"forceRest"`
+
+	// 蚂蚁爬屏：卡片弹出时再叠一层全屏透明窗口，120 只写实蚂蚁从四边爬入。
+	// 该层鼠标穿透，生命周期跟随卡片；关掉它不影响原有弹窗。
+	Ants bool `json:"ants"`
 }
 
 // DefaultConfig 对应需求：9 点起整点提醒，11 点后午休，
@@ -100,6 +104,7 @@ func DefaultConfig() Config {
 		Position:     PosCenter,
 		CloseAfter:   defaultCloseAfter,
 		Port:         defaultPort,
+		Ants:         true,
 		Windows: []WorkWindow{
 			{Start: "09:00", End: "11:00", Interval: 60},
 			{Start: "13:30", End: "20:30", Interval: 60},
@@ -210,6 +215,14 @@ func NewStore(path string) (*Store, error) {
 		var cfg Config
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			return nil, fmt.Errorf("配置文件 %s 格式错误：%w", path, err)
+		}
+		// 老配置没有 ants 字段时解出来是 false，但新功能的默认应该是开启。
+		// 用原始 JSON 判断字段是否真的存在，区分「没写过」和「明确关掉」。
+		var raw map[string]json.RawMessage
+		if json.Unmarshal(data, &raw) == nil {
+			if _, ok := raw["ants"]; !ok {
+				cfg.Ants = true
+			}
 		}
 		cfg.Normalize()
 		if err := cfg.Validate(); err != nil {

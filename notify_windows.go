@@ -225,6 +225,7 @@ type popupReq struct {
 	position    string
 	closeAfterS int  // 停留秒数，<=0 用默认值
 	force       bool // 强制休息：到点之前关不掉
+	ants        bool // 叠加一层全屏透明蚂蚁，跟随卡片一起消失
 	done        chan error
 }
 
@@ -299,7 +300,7 @@ func markUIStalled() {
 // 如果上一条还在屏幕上，先把它换掉——否则新提醒要排队等上一条自己消失，
 // 连点两次「试一下」就会觉得卡住。这里发的是自定义的 wmSupersede，
 // 因为 WM_CLOSE 在强制休息期间是被无视的。
-func notify(title, msg, position string, closeAfterS int, force bool) error {
+func notify(title, msg, position string, closeAfterS int, force, ants bool) error {
 	ensureUI()
 
 	if h := atomic.LoadUintptr(&curHwnd); h != 0 {
@@ -308,7 +309,7 @@ func notify(title, msg, position string, closeAfterS int, force bool) error {
 
 	req := popupReq{
 		title: title, msg: msg,
-		position: position, closeAfterS: closeAfterS, force: force,
+		position: position, closeAfterS: closeAfterS, force: force, ants: ants,
 		done: make(chan error, 1),
 	}
 	select {
@@ -350,9 +351,10 @@ func uiThread() {
 		pReleaseDC.Call(0, screen)
 	}
 	registerClass()
+	registerAntClass()
 
 	for req := range uiCh {
-		err := showPopup(req.title, req.msg, req.position, req.closeAfterS, req.force)
+		err := showPopup(req.title, req.msg, req.position, req.closeAfterS, req.force, req.ants)
 		req.done <- err
 		// 只有窗口真的建起来了才进消息循环——它与那个具体窗口同生共死，
 		// 靠 WM_DESTROY 里的 PostQuitMessage 退出。
@@ -380,7 +382,7 @@ func registerClass() {
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 }
 
-func showPopup(title, msg, position string, closeAfterS int, force bool) error {
+func showPopup(title, msg, position string, closeAfterS int, force, ants bool) error {
 	// 停留时长由配置决定；<=0 时退回默认值（配置层 Normalize 已经兜过一层，
 	// 这里是给 -preview / 内部调用留的保险）。
 	if closeAfterS <= 0 {
@@ -427,6 +429,14 @@ func showPopup(title, msg, position string, closeAfterS int, force bool) error {
 	}
 	atomic.StoreUintptr(&curHwnd, uintptr(hwnd))
 	pShowWindow.Call(hwnd, swShowNoActiv) // 不激活，不抢焦点
+
+	// 蚂蚁层是可选的第二层窗口，失败只记日志、不影响卡片本身。
+	// 生命周期绑在卡片的 wmDestroy 上，卡片消失时一并清掉。
+	if ants {
+		if err := showAnts(time.Duration(closeAfterS) * time.Second); err != nil {
+			log.Printf("蚂蚁爬屏没能显示：%v", err)
+		}
+	}
 	return nil
 }
 
@@ -460,6 +470,9 @@ func refreshForce(hwnd syscall.Handle) {
 		}
 	}
 	pSetWindowPos.Call(uintptr(hwnd), hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	// 两个窗口都是 TOPMOST，后抬的在上。卡片抬完必须把蚂蚁层再抬一次，
+	// 否则强制休息时蚂蚁会被卡片盖住（卡片区域那一块看不到蚂蚁）。
+	raiseAnts()
 }
 
 // anchorPos 按配置的锚点算出位图左上角的屏幕坐标。
@@ -783,6 +796,9 @@ func wndProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 
 	case wmDestroy:
+		// 所有关闭路径（到点、点击、wmClose、被新提醒顶替）都汇聚到这里，
+		// 蚂蚁层跟着卡片一起走，不会出现"卡片没了蚂蚁还在爬"。
+		stopAnts()
 		atomic.StoreUintptr(&curHwnd, 0)
 		curForce, curCountdown = false, ""
 		pPostQuitMessage.Call(0)
