@@ -9,20 +9,26 @@ import (
 // 蚂蚁爬屏的运动模型。这里只做纯数学计算，不碰 Win32，
 // 所以能在任何平台上跑单测；渲染部分放在 ants_render.go。
 //
-// 每只蚂蚁有位置、朝向、速度和一个自己的摆动频率。它不会走直线：
-// 朝向会随一条低频正弦缓慢摆动，再叠一点固定偏置，看起来像在"闻路"。
-// 走到边缘就掉头回屏幕中央，所以蚂蚁会在屏幕里持续游走而不是爬出去就不见了。
+// 蚂蚁不是一次性全部出现，而是按各自的 delay 错峰从屏幕四边之外爬进来：
+// 开场只有零星几只，随后越来越多，逐渐铺满整个屏幕。进入屏幕后才会受到
+// 边界约束（越界掉头回中央），还没进来的蚂蚁允许停留在屏幕外的出生带里。
+//
+// 每只蚂蚁朝向会随一条低频正弦缓慢摆动，再叠一点固定偏置，看起来像在"闻路"。
 
 const (
-	antCount = 120 // 同时爬行的蚂蚁数量
+	antCount = 160 // 总共会爬进来的蚂蚁数量
 
-	antSpawnPad = 24.0 // 从屏幕外这么远的地方爬进来
-	antEdgeBand = 6.0  // 进入屏幕后允许超出边界的余量（超出就掉头）
+	antSpawnPadMin = 18.0 // 从屏幕外这么远的地方陆续爬进来
+	antSpawnPadMax = 46.0
+	antEdgeBand    = 6.0 // 进入屏幕后允许超出边界的余量（超出就掉头）
 
-	antSpeedMin = 60.0 // 逻辑像素/秒，实际还要乘 DPI 和屏幕宽度系数
-	antSpeedMax = 130.0
+	antSpeedMin = 42.0 // 逻辑像素/秒，实际还要乘 DPI 和屏幕宽度系数
+	antSpeedMax = 88.0
 
 	antFrameMS = 40 // 动画帧间隔，25fps：够顺滑，又不至于把 CPU 吃满
+
+	antSpawnWindowMax = 14.0 // 分批进场窗口最多 14 秒，避免长提醒后半段还在冒新蚂蚁
+	antFirstWave      = 4    // 开场立刻从四边出发的先遣蚂蚁
 
 	antFadeInMS  = 350  // 刚出现时淡入
 	antFadeOutMS = 900  // 消失前淡出，避免"唰"一下没了
@@ -39,27 +45,45 @@ type ant struct {
 	turnBias   float64 // 固定转向偏置，让每只蚂蚁走的路不一样
 	gait       float64 // 步态相位，决定用哪一帧腿的贴图
 	pause      float64 // >0 表示短暂停下（蚂蚁也会停一下触角交流）
+
+	delay   float64 // 出场延迟（秒）：到点才从屏幕外开始往里爬
+	born    bool    // 是否已经出场
+	entered bool    // 是否已经爬进过屏幕，决定要不要做边界回弹
 }
 
-// newAnts 在屏幕四边之外撒下 antCount 只蚂蚁，朝向屏幕内部。
-// rng 由调用方传入，预览模式可以固定种子，保证每次预览图一样。
-func newAnts(w, h int, scale float64, rng *rand.Rand) []ant {
+// spawnWindowFor 按提醒停留时长决定「分批爬入」持续多久。
+// 停留越久，进场铺得越开；但最多 14 秒，免得 5 分钟提醒到后半段还在冒新蚂蚁。
+func spawnWindowFor(d time.Duration) float64 {
+	win := d.Seconds() * 0.45
+	if win > antSpawnWindowMax {
+		win = antSpawnWindowMax
+	}
+	if win < 1.2 {
+		win = 1.2
+	}
+	return win
+}
+
+// newAnts 为 antCount 只蚂蚁各自安排四边之外的出生点和出场时间。
+// spawnWindow 是最后一只蚂蚁出场的时间（秒）；rng 由调用方传入，
+// 预览模式可以固定种子，保证每次预览图一样。
+func newAnts(w, h int, scale float64, rng *rand.Rand, spawnWindow float64) []ant {
 	ants := make([]ant, antCount)
 	fw, fh := float64(w), float64(h)
 
-	// 速度跟着屏幕宽度走：6 秒的提醒里，蚂蚁要在 1080p 和笔记本 1366 上
-	// 都能从边缘爬到中间。固定 px/s 会让大屏上永远只爬满一圈边。
-	motion := float64(w) / 1200
-	if motion < 0.6 {
-		motion = 0.6
+	// 速度跟着屏幕宽度走，但比「一上来就冲满屏」那版慢不少：
+	// 让蚂蚁从边缘一点点往里渗，配合错峰出生，观感是从四周慢慢爬满。
+	motion := float64(w) / 1500
+	if motion < 0.55 {
+		motion = 0.55
 	}
-	if motion > 2.2 {
-		motion = 2.2
+	if motion > 1.6 {
+		motion = 1.6
 	}
 	for i := range ants {
 		edge := rng.Intn(4)
 		var x, y, angle float64
-		pad := antSpawnPad * scale
+		pad := (antSpawnPadMin + rng.Float64()*(antSpawnPadMax-antSpawnPadMin)) * scale
 		switch edge {
 		case 0: // 上边往下爬
 			x, y = rng.Float64()*fw, -pad
@@ -74,8 +98,15 @@ func newAnts(w, h int, scale float64, rng *rand.Rand) []ant {
 			x, y = fw+pad, rng.Float64()*fh
 			angle = math.Pi + (rng.Float64()-0.5)*0.9
 		}
+
+		// 前几只立刻出发，其余按 0.72 次幂分布：前期稀疏，随后逐渐加密。
+		var delay float64
+		if i >= antFirstWave {
+			delay = spawnWindow * math.Pow(rng.Float64(), 0.72)
+		}
 		ants[i] = ant{
-			x: x, y: y, angle: angle,
+			x: x, y: y, angle: angle, delay: delay,
+			born: i < antFirstWave, // 先遣队开场即出发，避免第一帧空白
 			speed:      (antSpeedMin + rng.Float64()*(antSpeedMax-antSpeedMin)) * scale * motion,
 			wiggle:     rng.Float64() * math.Pi * 2,
 			wiggleFreq: 0.7 + rng.Float64()*1.5,
@@ -87,13 +118,19 @@ func newAnts(w, h int, scale float64, rng *rand.Rand) []ant {
 }
 
 // stepAnts 推进所有蚂蚁一帧。dt 是秒，t 是从动画开始算的秒数。
-// w/h 是屏幕（工作区）的像素尺寸；蚂蚁越界就掉头回中心。
+// w/h 是屏幕（工作区）的像素尺寸；已进屏幕的蚂蚁越界就掉头回中央。
 func stepAnts(ants []ant, dt, t float64, w, h int, rng *rand.Rand) {
 	cx, cy := float64(w)/2, float64(h)/2
 	band := antEdgeBand
 
 	for i := range ants {
 		a := &ants[i]
+		if !a.born {
+			if t < a.delay {
+				continue
+			}
+			a.born = true
+		}
 
 		// 偶尔停一下，触角动一动。暂停时腿还在慢慢倒腾。
 		if a.pause > 0 {
@@ -111,6 +148,13 @@ func stepAnts(ants []ant, dt, t float64, w, h int, rng *rand.Rand) {
 		a.y += math.Sin(a.angle) * a.speed * dt
 		a.gait += dt * (5.5 + a.speed*0.05)
 
+		if !a.entered {
+			// 还在屏幕外往里爬，先别把出生点当成「越界」弹回边缘
+			if a.x >= 0 && a.x <= float64(w) && a.y >= 0 && a.y <= float64(h) {
+				a.entered = true
+			}
+			continue
+		}
 		if a.x < -band || a.x > float64(w)+band || a.y < -band || a.y > float64(h)+band {
 			// 掉头回屏幕中央，再加一点随机偏角，避免所有蚂蚁走同一条线
 			a.angle = math.Atan2(cy-a.y, cx-a.x) + (rng.Float64()-0.5)*0.9

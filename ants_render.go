@@ -6,7 +6,7 @@ import "math"
 //
 // 思路：蚂蚁形体（头/胸/腹三节、六条腿两根触角）全部用 SDF 逐像素算覆盖率，
 // 预先渲染成 16 个朝向 × 2 个步态的贴图。动画时只需要选一张贴图 blit 上去，
-// 不用每帧对 120 只蚂蚁做旋转和三角函数——这是全屏 25fps 还能保持低 CPU 的关键。
+// 不用每帧对 160 只蚂蚁做旋转和三角函数——这是全屏 25fps 还能保持低 CPU 的关键。
 //
 // 贴图是预乘 alpha 的 BGRA，和弹窗卡片用同一套像素约定，直接喂给 UpdateLayeredWindow。
 
@@ -229,6 +229,9 @@ func drawAnts(dst []byte, w, h int, sprites []antSprite, ants []ant) {
 	c := float64(sprites[0].w-1) / 2
 	for i := range ants {
 		a := &ants[i]
+		if !a.born {
+			continue // 还没到出场时间，不要提前画在屏幕外
+		}
 		bin := antAngleBin(a.angle, antDirs)
 		gait := antGaitFrame(a.gait)
 		sp := sprites[gait*antDirs+bin]

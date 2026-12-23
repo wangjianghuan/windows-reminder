@@ -114,7 +114,7 @@ func showAnts(duration time.Duration) error {
 
 	antSprites = buildAntSprites(curScale)
 	antRng = rand.New(rand.NewSource(time.Now().UnixNano()))
-	antAnts = newAnts(antW, antH, curScale, antRng)
+	antAnts = newAnts(antW, antH, curScale, antRng, spawnWindowFor(duration))
 	antStart = time.Now()
 	antDuration = duration
 

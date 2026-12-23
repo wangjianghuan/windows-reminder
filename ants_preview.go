@@ -6,19 +6,22 @@ import (
 	"image/png"
 	"math/rand"
 	"os"
+	"time"
 )
 
-// writeAntsPreviewPNG 把运行 8 秒后的蚂蚁画面导出成 PNG，用来肉眼检查
+// writeAntsPreviewPNG 把运行一段时间后的蚂蚁画面导出成 PNG，用来肉眼检查
 // 蚂蚁的形体、大小和密度。不用起窗口、不用等整点，改完贴图跑一次就能看。
 // 背景铺一层浅灰，透明贴图在图片查看器里才看得清。
 func writeAntsPreviewPNG(path string, scale float64) error {
 	const w, h = 960, 540
+	const seconds = 20.0 // 模拟到「四边陆续爬入 + 铺满屏幕」之后的画面
 	sprites := buildAntSprites(scale)
 	rng := rand.New(rand.NewSource(20261218))
-	ants := newAnts(w, h, scale, rng)
+	ants := newAnts(w, h, scale, rng, spawnWindowFor(time.Duration(seconds*float64(time.Second))))
 
 	const dt = float64(antFrameMS) / 1000
-	for frame := 0; frame < 200; frame++ {
+	frames := int(seconds / dt)
+	for frame := 0; frame < frames; frame++ {
 		stepAnts(ants, dt, float64(frame)*dt, w, h, rng)
 	}
 
