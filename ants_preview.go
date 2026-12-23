@@ -23,9 +23,16 @@ func writeAntsPreviewPNG(path string, scale float64) error {
 		}
 	}
 
+	count := defaultAntCount
+	if v := os.Getenv("ANTS_PREVIEW_COUNT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			count = n
+		}
+	}
+
 	sprites := buildAntSprites(scale)
 	rng := rand.New(rand.NewSource(20261218))
-	ants := newAnts(w, h, scale, rng, spawnWindowFor(time.Duration(totalSec*float64(time.Second))))
+	ants := newAnts(w, h, scale, rng, spawnWindowFor(time.Duration(totalSec*float64(time.Second))), count)
 
 	cl := newCakeLayout(scale, true, true)
 	bites := buildCakeBites(cl)

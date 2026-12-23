@@ -16,8 +16,6 @@ import (
 // 每只蚂蚁朝向会随一条低频正弦缓慢摆动，再叠一点固定偏置，看起来像在"闻路"。
 
 const (
-	antCount = 160 // 总共会爬进来的蚂蚁数量
-
 	antSpawnPadMin = 18.0 // 从屏幕外这么远的地方陆续爬进来
 	antSpawnPadMax = 46.0
 	antEdgeBand    = 6.0 // 进入屏幕后允许超出边界的余量（超出就掉头）
@@ -29,7 +27,8 @@ const (
 
 	antSpawnWindowMax = 14.0 // 分批进场窗口最多 14 秒，避免长提醒后半段还在冒新蚂蚁
 	antFirstWave      = 4    // 开场立刻从四边出发的先遣蚂蚁
-	antFeederEvery    = 4    // 每 4 只里有 1 只「进食蚁」专往蛋糕上聚，其余在四周游走
+	antFeederEvery    = 4    // 约每 4 只里有 1 只「进食蚁」专往蛋糕外沿聚，其余在四周游走
+	antFeederCap      = 60   // 进食蚁上限：数量调到很大时也不至于把蛋糕边挤成一团
 
 	antFadeInMS  = 350 // 刚出现时淡入
 	antFadeOutMS = 200 // 蛋糕吃光前的极短淡出，蚂蚁陪到最后一刻
@@ -66,12 +65,31 @@ func spawnWindowFor(d time.Duration) float64 {
 	return win
 }
 
-// newAnts 为 antCount 只蚂蚁各自安排四边之外的出生点和出场时间。
+// newAnts 为 count 只蚂蚁各自安排四边之外的出生点和出场时间。
 // spawnWindow 是最后一只蚂蚁出场的时间（秒）；rng 由调用方传入，
 // 预览模式可以固定种子，保证每次预览图一样。
-func newAnts(w, h int, scale float64, rng *rand.Rand, spawnWindow float64) []ant {
-	ants := make([]ant, antCount)
+func newAnts(w, h int, scale float64, rng *rand.Rand, spawnWindow float64, count int) []ant {
+	if count < minAntCount {
+		count = minAntCount
+	}
+	if count > maxAntCount {
+		count = maxAntCount
+	}
+	ants := make([]ant, count)
 	fw, fh := float64(w), float64(h)
+
+	firstWave := antFirstWave
+	if firstWave > count {
+		firstWave = count
+	}
+	// 进食蚁均匀分散在整批蚂蚁里，并限制上限，避免高数量时全糊在蛋糕边。
+	feederCount := count / antFeederEvery
+	if feederCount < 4 {
+		feederCount = 4
+	}
+	if feederCount > antFeederCap {
+		feederCount = antFeederCap
+	}
 
 	// 速度跟着屏幕宽度走，但比「一上来就冲满屏」那版慢不少：
 	// 让蚂蚁从边缘一点点往里渗，配合错峰出生，观感是从四周慢慢爬满。
@@ -103,13 +121,13 @@ func newAnts(w, h int, scale float64, rng *rand.Rand, spawnWindow float64) []ant
 
 		// 前几只立刻出发，其余按 0.72 次幂分布：前期稀疏，随后逐渐加密。
 		var delay float64
-		if i >= antFirstWave {
+		if i >= firstWave {
 			delay = spawnWindow * math.Pow(rng.Float64(), 0.72)
 		}
 		ants[i] = ant{
 			x: x, y: y, angle: angle, delay: delay,
-			born:   i < antFirstWave, // 先遣队开场即出发，避免第一帧空白
-			feeder: i%antFeederEvery == 0,
+			born:   i < firstWave, // 先遣队开场即出发，避免第一帧空白
+			feeder: (i+1)*feederCount/count > i*feederCount/count,
 			speed:      (antSpeedMin + rng.Float64()*(antSpeedMax-antSpeedMin)) * scale * motion,
 			wiggle:     rng.Float64() * math.Pi * 2,
 			wiggleFreq: 0.7 + rng.Float64()*1.5,

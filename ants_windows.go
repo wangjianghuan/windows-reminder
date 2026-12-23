@@ -50,8 +50,9 @@ var (
 )
 
 // showAnts 在蛋糕卡片之上铺一层全屏透明蚂蚁窗口。
-// duration 用卡片的停留秒数，两者同时消失；target 告诉蚂蚁往哪块蛋糕聚拢。
-func showAnts(duration time.Duration, target cakeTarget) error {
+// duration 用卡片的停留秒数，两者同时消失；target 告诉蚂蚁往哪块蛋糕聚拢；
+// count 由页面配置决定，决定这次爬来多少只蚂蚁。
+func showAnts(duration time.Duration, target cakeTarget, count int) error {
 	if duration <= 0 {
 		duration = time.Duration(defaultCloseAfter) * time.Second
 	}
@@ -117,7 +118,7 @@ func showAnts(duration time.Duration, target cakeTarget) error {
 
 	antSprites = buildAntSprites(curScale)
 	antRng = rand.New(rand.NewSource(time.Now().UnixNano()))
-	antAnts = newAnts(antW, antH, curScale, antRng, spawnWindowFor(duration))
+	antAnts = newAnts(antW, antH, curScale, antRng, spawnWindowFor(duration), count)
 	antStart = time.Now()
 	antDuration = duration
 	antTargetX = target.x - float64(antX)

@@ -228,6 +228,7 @@ type popupReq struct {
 	closeAfterS int  // 停留秒数，<=0 用默认值
 	force       bool // 强制休息：到点之前关不掉
 	ants        bool // 叠加一层全屏透明蚂蚁，跟随卡片一起消失
+	antCount    int  // 蚂蚁数量
 	done        chan error
 }
 
@@ -307,7 +308,7 @@ func markUIStalled() {
 // 如果上一条还在屏幕上，先把它换掉——否则新提醒要排队等上一条自己消失，
 // 连点两次「试一下」就会觉得卡住。这里发的是自定义的 wmSupersede，
 // 因为 WM_CLOSE 在强制休息期间是被无视的。
-func notify(title, msg, position string, closeAfterS int, force, ants bool) error {
+func notify(title, msg, position string, closeAfterS int, force, ants bool, antCount int) error {
 	ensureUI()
 
 	if h := atomic.LoadUintptr(&curHwnd); h != 0 {
@@ -316,7 +317,7 @@ func notify(title, msg, position string, closeAfterS int, force, ants bool) erro
 
 	req := popupReq{
 		title: title, msg: msg,
-		position: position, closeAfterS: closeAfterS, force: force, ants: ants,
+		position: position, closeAfterS: closeAfterS, force: force, ants: ants, antCount: antCount,
 		done: make(chan error, 1),
 	}
 	select {
@@ -361,7 +362,7 @@ func uiThread() {
 	registerAntClass()
 
 	for req := range uiCh {
-		err := showPopup(req.title, req.msg, req.position, req.closeAfterS, req.force, req.ants)
+		err := showPopup(req.title, req.msg, req.position, req.closeAfterS, req.force, req.ants, req.antCount)
 		req.done <- err
 		// 只有窗口真的建起来了才进消息循环——它与那个具体窗口同生共死，
 		// 靠 WM_DESTROY 里的 PostQuitMessage 退出。
@@ -389,7 +390,7 @@ func registerClass() {
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 }
 
-func showPopup(title, msg, position string, closeAfterS int, force, ants bool) error {
+func showPopup(title, msg, position string, closeAfterS int, force, ants bool, antCount int) error {
 	// 停留时长由配置决定；<=0 时退回默认值（配置层 Normalize 已经兜过一层，
 	// 这里是给 -preview / 内部调用留的保险）。
 	if closeAfterS <= 0 {
@@ -471,7 +472,7 @@ func showPopup(title, msg, position string, closeAfterS int, force, ants bool) e
 			rx: curCakeLayout.rimX,
 			ry: curCakeLayout.rimY,
 		}
-		if err := showAnts(duration, tgt); err != nil {
+		if err := showAnts(duration, tgt, antCount); err != nil {
 			log.Printf("蚂蚁吃蛋糕没能显示：%v", err)
 		}
 	}

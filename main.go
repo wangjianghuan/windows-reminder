@@ -184,7 +184,7 @@ func main() {
 		if cfg.Enabled {
 			if next, _, ok := NextReminder(cfg, time.Now()); ok {
 				// 启动提示只是"我起来了"的即时反馈，不叠蚂蚁层
-				if err := notify("提醒已启动", "下次提醒 "+next.Format("15:04"), cfg.Position, cfg.CloseAfter, false, false); err != nil {
+				if err := notify("提醒已启动", "下次提醒 "+next.Format("15:04"), cfg.Position, cfg.CloseAfter, false, false, cfg.AntCount); err != nil {
 					log.Printf("启动提示卡片没能弹出来：%v", err)
 				}
 			}
@@ -333,7 +333,7 @@ func printTodaySchedule(cfg Config) {
 		log.Printf("强制休息：开启，卡片会停留 %d 秒，期间点不掉也关不掉", cfg.CloseAfter)
 	}
 	log.Printf("蚂蚁吃蛋糕：%s（%d 只，鼠标穿透，到点把蛋糕啃光）",
-		map[bool]string{true: "开启", false: "关闭"}[cfg.Ants], antCount)
+		map[bool]string{true: "开启", false: "关闭"}[cfg.Ants], cfg.AntCount)
 	if next, win, ok := NextReminder(cfg, time.Now()); ok {
 		log.Printf("下一次：%s → %s", next.Format("01-02 15:04"), win.ResolveMessage(cfg.Message))
 	}
@@ -411,14 +411,15 @@ func handleStatus(store *Store, port int) http.HandlerFunc {
 	}
 }
 
-// handleTest 立刻弹一条。请求体可以带 {title, message, position} 覆盖当前配置——
-// 这样页面上「试一下」能直接验证还没保存的文案和位置，不用先保存再看效果。
+// handleTest 立刻弹一条。请求体可以带 {title, message, position, ants, antCount} 覆盖当前配置——
+// 这样页面上「试一下」能直接验证还没保存的文案、位置和蚂蚁数量，不用先保存再看效果。
 func handleTest(store *Store) http.HandlerFunc {
 	type testReq struct {
 		Title    string `json:"title"`
 		Message  string `json:"message"`
 		Position string `json:"position"`
-		Ants     *bool  `json:"ants"` // 页面可以临时覆盖，不传则用当前配置
+		Ants     *bool  `json:"ants"`     // 页面可以临时覆盖，不传则用当前配置
+		AntCount *int   `json:"antCount"` // 同上，临时覆盖蚂蚁数量
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -451,14 +452,18 @@ func handleTest(store *Store) http.HandlerFunc {
 		if req.Ants != nil {
 			ants = *req.Ants
 		}
+		antCount := cfg.AntCount
+		if req.AntCount != nil && *req.AntCount > 0 {
+			antCount = *req.AntCount
+		}
 		// 「试一下」按当前配置的真实行为弹：开了强制休息就真的关不掉，
 		// 否则用户永远看不到这个模式长什么样。想快速摆脱它，把时长调小再试。
-		if err := notify(title, msg, pos, cfg.CloseAfter, cfg.ForceRest, ants); err != nil {
+		if err := notify(title, msg, pos, cfg.CloseAfter, cfg.ForceRest, ants, antCount); err != nil {
 			log.Printf("测试通知失败：%v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		log.Printf("已发送测试通知（%s，蚂蚁吃蛋糕=%v）：%s", positionLabel(pos), ants, msg)
+		log.Printf("已发送测试通知（%s，蚂蚁吃蛋糕=%v，%d 只）：%s", positionLabel(pos), ants, antCount, msg)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }

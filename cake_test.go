@@ -70,7 +70,7 @@ func TestCakeShrinksToNothing(t *testing.T) {
 func TestFeederAntsConvergeOnCake(t *testing.T) {
 	const w, h = 1920, 1080
 	rng := rand.New(rand.NewSource(31))
-	ants := newAnts(w, h, 1, rng, 6)
+	ants := newAnts(w, h, 1, rng, 6, defaultAntCount)
 	tgt := cakeTarget{x: w / 2, y: h / 2, r: 120}
 
 	feeders := 0
@@ -110,7 +110,7 @@ func TestFeederAntsConvergeOnCake(t *testing.T) {
 func TestAntsStayOutsideCakeRim(t *testing.T) {
 	const w, h = 1920, 1080
 	rng := rand.New(rand.NewSource(77))
-	ants := newAnts(w, h, 1, rng, 6)
+	ants := newAnts(w, h, 1, rng, 6, defaultAntCount)
 	tgt := cakeTarget{x: w / 2, y: h / 2, rx: 134, ry: 62}
 
 	const dt = float64(antFrameMS) / 1000

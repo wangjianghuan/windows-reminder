@@ -9,9 +9,9 @@ import (
 
 func TestAntCountAndSpawnEdges(t *testing.T) {
 	const w, h = 1920, 1080
-	ants := newAnts(w, h, 1, rand.New(rand.NewSource(42)), 8)
-	if len(ants) != antCount {
-		t.Fatalf("蚂蚁数量 = %d，期望 %d", len(ants), antCount)
+	ants := newAnts(w, h, 1, rand.New(rand.NewSource(42)), 8, defaultAntCount)
+	if len(ants) != defaultAntCount {
+		t.Fatalf("蚂蚁数量 = %d，期望 %d", len(ants), defaultAntCount)
 	}
 
 	inside, ready := 0, 0
@@ -36,7 +36,7 @@ func TestAntsSpawnGradually(t *testing.T) {
 	const w, h = 1920, 1080
 	const spawnWindow = 8.0
 	rng := rand.New(rand.NewSource(99))
-	ants := newAnts(w, h, 1, rng, spawnWindow)
+	ants := newAnts(w, h, 1, rng, spawnWindow, defaultAntCount)
 	const dt = float64(antFrameMS) / 1000
 
 	visible := func() int {
@@ -64,13 +64,13 @@ func TestAntsSpawnGradually(t *testing.T) {
 		}
 		prev = n
 	}
-	if prev != antCount {
-		t.Fatalf("进场窗口结束后只出场 %d 只，期望 %d 只", prev, antCount)
+	if prev != defaultAntCount {
+		t.Fatalf("进场窗口结束后只出场 %d 只，期望 %d 只", prev, defaultAntCount)
 	}
 
 	// 前 1 秒里绝大多数蚂蚁还没到场，后半段才陆续爬满
 	rng2 := rand.New(rand.NewSource(99))
-	ants2 := newAnts(w, h, 1, rng2, spawnWindow)
+	ants2 := newAnts(w, h, 1, rng2, spawnWindow, defaultAntCount)
 	for frame := 0; frame < int(1.0/dt); frame++ {
 		stepAnts(ants2, dt, float64(frame)*dt, w, h, rng2)
 	}
@@ -80,15 +80,15 @@ func TestAntsSpawnGradually(t *testing.T) {
 			early++
 		}
 	}
-	if early >= antCount/3 {
-		t.Fatalf("第 1 秒就出场了 %d/%d 只，太突然，不像从四边慢慢爬出", early, antCount)
+	if early >= defaultAntCount/3 {
+		t.Fatalf("第 1 秒就出场了 %d/%d 只，太突然，不像从四边慢慢爬出", early, defaultAntCount)
 	}
 }
 
 func TestAntsStayNearScreen(t *testing.T) {
 	const w, h = 1280, 720
 	rng := rand.New(rand.NewSource(7))
-	ants := newAnts(w, h, 1, rng, 6)
+	ants := newAnts(w, h, 1, rng, 6, defaultAntCount)
 
 	// 模拟 60 秒，每帧 40ms
 	for frame := 0; frame < 1500; frame++ {
@@ -206,5 +206,72 @@ func TestAntSpritesRendered(t *testing.T) {
 	}
 	if sumW == 0 || sumX/sumW <= cx {
 		t.Fatalf("朝右的蚂蚁重心没有偏右：%.2f vs 中心 %.2f", sumX/sumW, cx)
+	}
+}
+
+func TestAntCountConfigurable(t *testing.T) {
+	cases := []struct {
+		want, expect int
+	}{
+		{minAntCount, minAntCount},
+		{80, 80},
+		{defaultAntCount, defaultAntCount},
+		{maxAntCount, maxAntCount},
+		{minAntCount - 10, minAntCount}, // 越界值夹回来
+		{maxAntCount + 100, maxAntCount},
+	}
+	for _, c := range cases {
+		ants := newAnts(1920, 1080, 1, rand.New(rand.NewSource(42)), 8, c.want)
+		if len(ants) != c.expect {
+			t.Fatalf("请求 %d 只，实际 %d 只，期望 %d 只", c.want, len(ants), c.expect)
+		}
+		born, feeders := 0, 0
+		for _, a := range ants {
+			if a.born {
+				born++
+			}
+			if a.feeder {
+				feeders++
+			}
+		}
+		if born != antFirstWave {
+			t.Fatalf("%d 只时先遣队 = %d，期望 %d", c.expect, born, antFirstWave)
+		}
+		wantFeeders := c.expect / antFeederEvery
+		if wantFeeders < 4 {
+			wantFeeders = 4
+		}
+		if wantFeeders > antFeederCap {
+			wantFeeders = antFeederCap
+		}
+		if feeders != wantFeeders {
+			t.Fatalf("%d 只时进食蚁 = %d，期望 %d", c.expect, feeders, wantFeeders)
+		}
+	}
+}
+
+func TestAntCountConfig(t *testing.T) {
+	// 老配置没有 antCount：Normalize 补成默认，Validate 通过
+	c := Config{}
+	c.Normalize()
+	if c.AntCount != defaultAntCount {
+		t.Fatalf("缺省蚂蚁数量 = %d，期望 %d", c.AntCount, defaultAntCount)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("缺省配置不该报错：%v", err)
+	}
+
+	for _, n := range []int{minAntCount, 250, maxAntCount} {
+		c.AntCount = n
+		if err := c.Validate(); err != nil {
+			t.Fatalf("合法数量 %d 被拒绝：%v", n, err)
+		}
+	}
+	for _, n := range []int{minAntCount - 1, maxAntCount + 1} {
+		c.AntCount = n
+		c.Normalize()
+		if err := c.Validate(); err == nil {
+			t.Fatalf("越界数量 %d 没被拒绝", n)
+		}
 	}
 }

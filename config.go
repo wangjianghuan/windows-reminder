@@ -26,6 +26,12 @@ const (
 	// 上限 5 分钟：再长就不叫「弹一下」了，关不掉会挡着屏幕。
 	minCloseAfter = 1
 	maxCloseAfter = 300
+
+	// 蚂蚁数量的默认值与上下限。上限 500 是为了守住 25fps 全屏动画的性能；
+	// 下限 20 只才看得出「四边爬来围啃蛋糕」的效果。
+	defaultAntCount = 160
+	minAntCount     = 20
+	maxAntCount     = 500
 )
 
 // 弹窗可以停靠的位置。都是相对「工作区」而言的（工作区已排除任务栏）。
@@ -88,9 +94,12 @@ type Config struct {
 	// 并且每秒把自己重新抬回最上层，避免被别的置顶窗口盖住。
 	ForceRest bool `json:"forceRest"`
 
-	// 蚂蚁爬屏：卡片弹出时再叠一层全屏透明窗口，160 只写实蚂蚁分批从四边慢慢爬入。
+	// 蚂蚁爬屏：卡片弹出时再叠一层全屏透明窗口，写实蚂蚁分批从四边慢慢爬入啃蛋糕。
 	// 该层鼠标穿透，生命周期跟随卡片；关掉它不影响原有弹窗。
 	Ants bool `json:"ants"`
+
+	// 蚂蚁数量，缺省（老配置没有该字段）按 defaultAntCount 处理。
+	AntCount int `json:"antCount"`
 }
 
 // DefaultConfig 对应需求：9 点起整点提醒，11 点后午休，
@@ -105,6 +114,7 @@ func DefaultConfig() Config {
 		CloseAfter:   defaultCloseAfter,
 		Port:         defaultPort,
 		Ants:         true,
+		AntCount:     defaultAntCount,
 		Windows: []WorkWindow{
 			{Start: "09:00", End: "11:00", Interval: 60},
 			{Start: "13:30", End: "20:30", Interval: 60},
@@ -138,6 +148,10 @@ func (c *Config) Normalize() {
 	if c.CloseAfter <= 0 {
 		c.CloseAfter = defaultCloseAfter
 	}
+	// 同理，老配置没有 antCount 时补成默认数量。
+	if c.AntCount <= 0 {
+		c.AntCount = defaultAntCount
+	}
 	// 标题故意不给默认值：留空就是「弹窗顶部不显示标题」，
 	// 有些人的提醒只要一句话就够，硬塞一个「该休息了」反而多余。
 	c.Title = strings.TrimSpace(c.Title)
@@ -161,6 +175,10 @@ func (c Config) Validate() error {
 	// 0 / 负数已经在 Normalize 里补成默认值了，这里只拦「长得离谱」的。
 	if c.CloseAfter > maxCloseAfter {
 		return fmt.Errorf("弹窗停留时间最多 %d 秒", maxCloseAfter)
+	}
+	// 0 表示「没填」，交给 Normalize 补默认；非零值必须在范围内。
+	if c.AntCount != 0 && (c.AntCount < minAntCount || c.AntCount > maxAntCount) {
+		return fmt.Errorf("蚂蚁数量需在 %d ~ %d 只之间", minAntCount, maxAntCount)
 	}
 	if n := utf8.RuneCountInString(strings.TrimSpace(c.Title)); n > maxTitleRunes {
 		return fmt.Errorf("默认标题有 %d 个字，超过上限 %d 个字", n, maxTitleRunes)

@@ -196,6 +196,8 @@ textarea{min-height:62px;line-height:1.55}
 }
 .opt-row:first-of-type{border-top:0;padding-top:0}
 .opt-row:last-of-type{padding-bottom:0}
+.opt-row.sub{border-top:0;padding-top:0;margin-top:-6px;transition:opacity .15s}
+.opt-row.sub.disabled{opacity:.45}
 .opt-txt{flex:1;min-width:0}
 .opt-name{font-size:13.5px}
 .opt-desc{font-size:12px;color:var(--muted);margin-top:2px;line-height:1.55}
@@ -369,6 +371,17 @@ textarea{min-height:62px;line-height:1.55}
         <div class="opt-desc">提醒变成屏幕中间的奶油蛋糕，蚂蚁从四边慢慢爬来把它啃光，时间到正好吃完；鼠标完全穿透，不挡打字</div>
       </div>
       <label class="switch"><input type="checkbox" id="ants"><span class="track"></span></label>
+    </div>
+
+    <div class="opt-row sub" id="antCountRow">
+      <div class="opt-txt">
+        <div class="opt-name">蚂蚁数量</div>
+        <div class="opt-desc">从四边爬来啃蛋糕的蚂蚁总数，20 ~ 500 只；越多爬得越密</div>
+      </div>
+      <div class="num-wrap">
+        <input class="num" id="antCount" type="number" min="20" max="500" step="10" inputmode="numeric" aria-label="蚂蚁数量">
+        <span class="num-unit">只</span>
+      </div>
     </div>
   </section>
 
@@ -667,8 +680,10 @@ textarea{min-height:62px;line-height:1.55}
     $('autoStart').checked = !!c.autoStart;
     $('forceRest').checked = !!c.forceRest;
     $('ants').checked = c.ants !== false; // 老配置没有这个字段时默认开
+    $('antCount').value = c.antCount || 160;
     $('closeAfter').value = c.closeAfter || 6;
     syncForceText();
+    syncAntCount();
     if (!c.position) c.position = 'center';
     syncPosCells();
     renderWins();
@@ -683,6 +698,8 @@ textarea{min-height:62px;line-height:1.55}
     c.weekdaysOnly = $('weekdaysOnly').checked;
     c.forceRest = $('forceRest').checked;
     c.ants = $('ants').checked;
+    var ants = parseInt($('antCount').value, 10);
+    c.antCount = isNaN(ants) ? 160 : Math.max(20, Math.min(500, ants));
     c.position = state.cfg.position || 'center';
     var sec = parseInt($('closeAfter').value, 10);
     c.closeAfter = (isNaN(sec) || sec < 1) ? 6 : sec;
@@ -729,6 +746,13 @@ textarea{min-height:62px;line-height:1.55}
       : '卡片显示多久后自动消失，1 ~ 300 秒；点一下卡片可以立即关闭';
   }
 
+  // 蚂蚁关闭时把「蚂蚁数量」整行置灰，避免让人以为改了会生效
+  function syncAntCount(){
+    var on = $('ants').checked;
+    $('antCount').disabled = !on;
+    $('antCountRow').classList.toggle('disabled', !on);
+  }
+
   async function save(silent){
     var c = collect();
     var btn = $('saveBtn');
@@ -762,7 +786,10 @@ textarea{min-height:62px;line-height:1.55}
       var r = await fetch('/api/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: title, message: message, position: state.cfg.position, ants: $('ants').checked })
+        body: JSON.stringify({
+          title: title, message: message, position: state.cfg.position,
+          ants: $('ants').checked, antCount: parseInt($('antCount').value, 10) || 160
+        })
       });
       if (!r.ok) {
         var j = await r.json().catch(function(){ return {}; });
@@ -856,14 +883,32 @@ textarea{min-height:62px;line-height:1.55}
   $('ants').addEventListener('change', async function(){
     var el = this, want = el.checked, before = !!state.cfg.ants;
     state.cfg.ants = want;
+    syncAntCount();
     var ok = await save(true);
     if (!ok) {
       el.checked = before;
       state.cfg.ants = before;
+      syncAntCount();
       return;
     }
     say(want ? '已开启蚂蚁吃蛋糕：下次提醒会变成奶油蛋糕，蚂蚁到点正好啃光'
              : '已关闭蚂蚁吃蛋糕：提醒恢复成普通卡片', 'ok');
+  });
+
+  $('antCount').addEventListener('change', async function(){
+    var n = parseInt(this.value, 10);
+    if (isNaN(n)) n = 160;
+    n = Math.max(20, Math.min(500, n));
+    this.value = n;
+    var before = state.cfg.antCount || 160;
+    state.cfg.antCount = n;
+    var ok = await save(true);
+    if (!ok) {
+      state.cfg.antCount = before;
+      this.value = before;
+      return;
+    }
+    say('已设为 ' + n + ' 只蚂蚁，下次提醒生效', 'ok');
   });
 
   $('closeAfter').addEventListener('change', function(){
