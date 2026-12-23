@@ -365,8 +365,8 @@ textarea{min-height:62px;line-height:1.55}
 
     <div class="opt-row">
       <div class="opt-txt">
-        <div class="opt-name">蚂蚁爬屏</div>
-        <div class="opt-desc">提醒时叠一层全屏透明蚂蚁，从四边爬满屏幕；鼠标完全穿透，不挡打字，卡片消失时一起淡出</div>
+        <div class="opt-name">蚂蚁吃蛋糕</div>
+        <div class="opt-desc">提醒变成屏幕中间的奶油蛋糕，蚂蚁从四边慢慢爬来把它啃光，时间到正好吃完；鼠标完全穿透，不挡打字</div>
       </div>
       <label class="switch"><input type="checkbox" id="ants"><span class="track"></span></label>
     </div>
@@ -862,8 +862,8 @@ textarea{min-height:62px;line-height:1.55}
       state.cfg.ants = before;
       return;
     }
-    say(want ? '已开启蚂蚁爬屏：下次提醒会从四边爬满蚂蚁，不挡操作'
-             : '已关闭蚂蚁爬屏：提醒恢复成只有卡片', 'ok');
+    say(want ? '已开启蚂蚁吃蛋糕：下次提醒会变成奶油蛋糕，蚂蚁到点正好啃光'
+             : '已关闭蚂蚁吃蛋糕：提醒恢复成普通卡片', 'ok');
   });
 
   $('closeAfter').addEventListener('change', function(){

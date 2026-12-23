@@ -29,9 +29,10 @@ const (
 
 	antSpawnWindowMax = 14.0 // 分批进场窗口最多 14 秒，避免长提醒后半段还在冒新蚂蚁
 	antFirstWave      = 4    // 开场立刻从四边出发的先遣蚂蚁
+	antFeederEvery    = 4    // 每 4 只里有 1 只「进食蚁」专往蛋糕上聚，其余在四周游走
 
-	antFadeInMS  = 350  // 刚出现时淡入
-	antFadeOutMS = 900  // 消失前淡出，避免"唰"一下没了
+	antFadeInMS  = 350 // 刚出现时淡入
+	antFadeOutMS = 200 // 蛋糕吃光前的极短淡出，蚂蚁陪到最后一刻
 	antMaxAlpha  = 255
 )
 
@@ -49,6 +50,7 @@ type ant struct {
 	delay   float64 // 出场延迟（秒）：到点才从屏幕外开始往里爬
 	born    bool    // 是否已经出场
 	entered bool    // 是否已经爬进过屏幕，决定要不要做边界回弹
+	feeder  bool    // 蛋糕模式下的「进食蚁」：直奔蛋糕，其余蚂蚁在四周游走
 }
 
 // spawnWindowFor 按提醒停留时长决定「分批爬入」持续多久。
@@ -106,7 +108,8 @@ func newAnts(w, h int, scale float64, rng *rand.Rand, spawnWindow float64) []ant
 		}
 		ants[i] = ant{
 			x: x, y: y, angle: angle, delay: delay,
-			born: i < antFirstWave, // 先遣队开场即出发，避免第一帧空白
+			born:   i < antFirstWave, // 先遣队开场即出发，避免第一帧空白
+			feeder: i%antFeederEvery == 0,
 			speed:      (antSpeedMin + rng.Float64()*(antSpeedMax-antSpeedMin)) * scale * motion,
 			wiggle:     rng.Float64() * math.Pi * 2,
 			wiggleFreq: 0.7 + rng.Float64()*1.5,
@@ -117,10 +120,30 @@ func newAnts(w, h int, scale float64, rng *rand.Rand, spawnWindow float64) []ant
 	return ants
 }
 
+// cakeTarget 是蛋糕在蚂蚁层位图上的位置与当前外沿尺寸。
+// 传入 stepAnts 后，进食蚁贴着蛋糕外沿一圈啃，其余蚂蚁在四周游走且不穿过蛋糕；
+// 不传时维持原来的「全屏闻路游走」行为。
+type cakeTarget struct {
+	x, y    float64 // 蛋糕中心
+	r       float64 // 兼容旧调用：近似半径；rx/ry 为 0 时用它当圆
+	rx, ry  float64 // 当前蛋糕外沿椭圆的半宽/半高（随被吃掉而缩小）
+}
+
+// radii 返回蛋糕外沿的椭圆半径。
+func (t cakeTarget) radii() (float64, float64) {
+	if t.rx > 0 && t.ry > 0 {
+		return t.rx, t.ry
+	}
+	return t.r, t.r
+}
+
 // stepAnts 推进所有蚂蚁一帧。dt 是秒，t 是从动画开始算的秒数。
 // w/h 是屏幕（工作区）的像素尺寸；已进屏幕的蚂蚁越界就掉头回中央。
-func stepAnts(ants []ant, dt, t float64, w, h int, rng *rand.Rand) {
+func stepAnts(ants []ant, dt, t float64, w, h int, rng *rand.Rand, target ...*cakeTarget) {
 	cx, cy := float64(w)/2, float64(h)/2
+	if len(target) > 0 && target[0] != nil {
+		cx, cy = target[0].x, target[0].y
+	}
 	band := antEdgeBand
 
 	for i := range ants {
@@ -132,21 +155,95 @@ func stepAnts(ants []ant, dt, t float64, w, h int, rng *rand.Rand) {
 			a.born = true
 		}
 
-		// 偶尔停一下，触角动一动。暂停时腿还在慢慢倒腾。
+		// 偶尔停一下，触角动一动。在蛋糕边沿时更常停（像在啃）。
+		nibble := 0.0
+		rimX, rimY := 0.0, 0.0
+		hasTarget := len(target) > 0 && target[0] != nil
+		if hasTarget {
+			rimX, rimY = target[0].radii()
+			nd := ellipseNorm(a.x-target[0].x, a.y-target[0].y, rimX, rimY)
+			if nd < 1.4 {
+				nibble = 1.0
+			}
+		}
 		if a.pause > 0 {
 			a.pause -= dt
 			a.gait += dt * 1.2
 			continue
 		}
-		if rng.Float64() < dt*0.12 {
-			a.pause = 0.15 + rng.Float64()*0.5
+		if rng.Float64() < dt*(0.12+nibble*0.28) {
+			a.pause = 0.15 + rng.Float64()*(0.5+nibble*0.35)
 		}
 
-		// 闻路式前进：低频摆动 + 每只蚂蚁自己的一点偏心
-		a.angle += (math.Sin(t*a.wiggleFreq+a.wiggle)*0.9 + a.turnBias) * dt
-		a.x += math.Cos(a.angle) * a.speed * dt
-		a.y += math.Sin(a.angle) * a.speed * dt
-		a.gait += dt * (5.5 + a.speed*0.05)
+		speed := a.speed
+		if hasTarget && (rimX > 0 || rimY > 0) {
+			tgt := target[0]
+			dx, dy := tgt.x-a.x, tgt.y-a.y
+			dist := math.Hypot(dx, dy)
+			nd := ellipseNorm(dx, dy, rimX, rimY)
+			if dist > 0.001 {
+				toCake := math.Atan2(dy, dx)
+				orbitDir := 1.0
+				if a.turnBias < 0 {
+					orbitDir = -1.0
+				}
+				if nd < 1.02 {
+					// 任何蚂蚁都不许踩到蛋糕正面/文字上：先转向外沿再绕行
+					outAng := math.Atan2(dy/(rimY*rimY), dx/(rimX*rimX))
+					desired := outAng + orbitDir*0.3
+					a.angle += clampAbs(wrapAngle(desired-a.angle), 4.0*dt)
+					speed *= 0.85
+				} else if a.feeder {
+					// 进食蚁：各自占据外沿上一个均匀分布、缓慢移动的位置，
+					// 沿轮廓切线走过去，绝不横穿蛋糕正面。
+					desired := toCake
+					if nd < 1.32 {
+						curAng := math.Atan2(dy/rimY, dx/rimX)
+						slotSpeed := 0.16 + 0.14*(0.5+0.5*math.Sin(a.wiggle*2.3))
+						slotAng := a.wiggle + orbitDir*t*slotSpeed
+						sign := math.Copysign(1, wrapAngle(slotAng-curAng))
+						// 沿椭圆切线走，而不是直线奔向轮廓上的某点（那样会横穿蛋糕）
+						tanX := -rimX * math.Sin(curAng) * sign
+						tanY := rimY * math.Cos(curAng) * sign
+						nX, nY := math.Cos(curAng)/rimX, math.Sin(curAng)/rimY
+						nLen := math.Hypot(nX, nY)
+						if nLen > 1e-6 {
+							nX, nY = nX/nLen, nY/nLen
+						}
+						ring := 1.04 + 0.05*(0.5+0.5*math.Sin(a.wiggle*3.1))
+						rb := clampAbs((ring-nd)*2.5, 0.9)
+						desired = math.Atan2(tanY+nY*rb, tanX+nX*rb)
+						speed *= 0.7
+					}
+					a.angle += clampAbs(wrapAngle(desired-a.angle), 3.0*dt)
+					a.angle += math.Sin(t*a.wiggleFreq+a.wiggle)*0.25*dt
+				} else {
+					// 游走蚁保留满屏闻路爬行；只在离得很远时极轻地往中间带一点，
+					// 免得它们也全都聚到蛋糕边上把「进食蚁围着啃」的层次冲淡。
+					a.angle += (math.Sin(t*a.wiggleFreq+a.wiggle)*0.9 + a.turnBias) * dt
+					if dist > 3.0*math.Max(rimX, rimY) {
+						a.angle += clampAbs(wrapAngle(toCake-a.angle), 0.25*dt)
+					}
+				}
+			}
+		} else {
+			// 闻路式前进：低频摆动 + 每只蚂蚁自己的一点偏心
+			a.angle += (math.Sin(t*a.wiggleFreq+a.wiggle)*0.9 + a.turnBias) * dt
+		}
+		a.x += math.Cos(a.angle) * speed * dt
+		a.y += math.Sin(a.angle) * speed * dt
+		a.gait += dt * (5.5 + speed*0.05)
+
+		// 硬约束：万一某一步跨进了蛋糕内部，轻轻推回外沿，保证牌匾文字始终干净
+		if hasTarget && rimX > 1 && rimY > 1 {
+			tgt := target[0]
+			nd := ellipseNorm(a.x-tgt.x, a.y-tgt.y, rimX, rimY)
+			if nd < 0.98 && nd > 1e-6 {
+				push := 0.99/nd - 1
+				a.x += (a.x - tgt.x) * push
+				a.y += (a.y - tgt.y) * push
+			}
+		}
 
 		if !a.entered {
 			// 还在屏幕外往里爬，先别把出生点当成「越界」弹回边缘
@@ -156,12 +253,40 @@ func stepAnts(ants []ant, dt, t float64, w, h int, rng *rand.Rand) {
 			continue
 		}
 		if a.x < -band || a.x > float64(w)+band || a.y < -band || a.y > float64(h)+band {
-			// 掉头回屏幕中央，再加一点随机偏角，避免所有蚂蚁走同一条线
+			// 掉头回蛋糕/屏幕中央，再加一点随机偏角，避免所有蚂蚁走同一条线
 			a.angle = math.Atan2(cy-a.y, cx-a.x) + (rng.Float64()-0.5)*0.9
 			a.x = math.Max(-band, math.Min(float64(w)+band, a.x))
 			a.y = math.Max(-band, math.Min(float64(h)+band, a.y))
 		}
 	}
+}
+
+// ellipseNorm 是点到椭圆的归一化距离：1 = 正好在蛋糕外沿，<1 = 在蛋糕内。
+func ellipseNorm(dx, dy, rx, ry float64) float64 {
+	if rx <= 0 || ry <= 0 {
+		return 1e9
+	}
+	return math.Hypot(dx/rx, dy/ry)
+}
+
+func clampAbs(v, lim float64) float64 {
+	if v > lim {
+		return lim
+	}
+	if v < -lim {
+		return -lim
+	}
+	return v
+}
+
+// wrapAngle 把角度差归一化到 [-PI, PI]，避免转向时绕远路。
+func wrapAngle(a float64) float64 {
+	const twoPi = 2 * math.Pi
+	a = math.Mod(a+math.Pi, twoPi)
+	if a < 0 {
+		a += twoPi
+	}
+	return a - math.Pi
 }
 
 // antAngleBin 把朝向映射到 antDirs 个预渲染方向之一。

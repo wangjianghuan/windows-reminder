@@ -92,9 +92,11 @@ const (
 	// 不能用 WM_CLOSE——强制休息期间那条消息是被无视的，连「试一下」都换不掉卡片。
 	wmSupersede = 0x8001
 
-	// 两个定时器：1 = 到点自动关闭；2 = 强制休息期间的心跳（刷倒计时 + 重申置顶）
+	// 四个定时器：1 = 到点自动关闭；2 = 强制休息心跳（刷倒计时 + 重申置顶）；
+	// 3 = 蚂蚁动画（在 ants_windows.go）；4 = 蛋糕被啃食的渐进重绘
 	timerClose = 1
 	timerTick  = 2
+	timerCake  = 4
 
 	// SetWindowPos 的常用标志：只改 Z 序，不动位置尺寸、不抢焦点
 	swpNoSize     = 0x0001
@@ -249,6 +251,11 @@ var (
 	curForce         bool      // 当前卡片是否处于强制休息
 	curDeadline      time.Time // 强制休息的结束时刻
 	curLayout        layout    // 重绘倒计时要用
+	curCake          bool      // 当前是否用蛋糕造型（开启蚂蚁时为 true）
+	curCakeLayout    cakeLayout
+	curCakeBites     []cakeBite
+	curPopupStart    time.Time
+	curPopupDuration time.Duration
 	curX, curY       int
 	curScale         = 1.0
 
@@ -388,24 +395,42 @@ func showPopup(title, msg, position string, closeAfterS int, force, ants bool) e
 	if closeAfterS <= 0 {
 		closeAfterS = defaultCloseAfter
 	}
+	duration := time.Duration(closeAfterS) * time.Second
 
 	curTitle, curMsg = title, msg
 	curForce = force
+	curCake = ants // 开启蚂蚁时，中间的卡片就是被啃的蛋糕
+	curPopupStart = time.Now()
+	curPopupDuration = duration
 	if force {
-		curDeadline = time.Now().Add(time.Duration(closeAfterS) * time.Second)
+		curDeadline = curPopupStart.Add(duration)
 		curCountdown = countdownText(closeAfterS)
 	} else {
 		curCountdown = ""
 	}
 
-	l := layoutFor(curScale, title, msg, force)
+	var bw, bh int
+	var x, y int
+	if curCake {
+		cl := newCakeLayout(curScale, strings.TrimSpace(title) != "", force)
+		curCakeLayout, curCakeBites = cl, buildCakeBites(cl)
+		bw, bh = cl.w, cl.h
+		x, y = anchorPosCake(cl, position)
+		curLayout = layout{}
+	} else {
+		l := layoutFor(curScale, title, msg, force)
+		curLayout = l
+		bw, bh = l.w, l.h
+		x, y = anchorPos(l, position)
+	}
+	curX, curY = x, y
 
 	hwnd, _, err := pCreateWindowExW.Call(
 		wsExTopmost|wsExToolWnd|wsExNoActive|wsExLayered,
 		uintptr(unsafe.Pointer(className)),
 		0, // 无标题
 		wsPopup,
-		0, 0, uintptr(l.w), uintptr(l.h),
+		0, 0, uintptr(bw), uintptr(bh),
 		0, 0, 0, 0,
 	)
 	if hwnd == 0 {
@@ -413,10 +438,12 @@ func showPopup(title, msg, position string, closeAfterS int, force, ants bool) e
 	}
 	handle := syscall.Handle(hwnd)
 
-	x, y := anchorPos(l, position)
-	curLayout, curX, curY = l, x, y
-
-	if perr := paint(handle, l, x, y, true); perr != nil {
+	if curCake {
+		if perr := paintCake(handle, curCakeLayout, x, y, 0, true); perr != nil {
+			pDestroyWindow.Call(hwnd)
+			return perr
+		}
+	} else if perr := paint(handle, curLayout, x, y, true); perr != nil {
 		pDestroyWindow.Call(hwnd)
 		return perr
 	}
@@ -427,14 +454,25 @@ func showPopup(title, msg, position string, closeAfterS int, force, ants bool) e
 		// 1 秒一跳会出现「刚跳到 1 就关了」这种少显示一秒的错觉。
 		pSetTimer.Call(hwnd, timerTick, 500, 0)
 	}
+	if curCake {
+		// 10fps 重绘蛋糕：咬痕与缩小是连续动画，10fps 足够顺滑且 CPU 很轻
+		pSetTimer.Call(hwnd, timerCake, 100, 0)
+	}
 	atomic.StoreUintptr(&curHwnd, uintptr(hwnd))
 	pShowWindow.Call(hwnd, swShowNoActiv) // 不激活，不抢焦点
 
 	// 蚂蚁层是可选的第二层窗口，失败只记日志、不影响卡片本身。
 	// 生命周期绑在卡片的 wmDestroy 上，卡片消失时一并清掉。
-	if ants {
-		if err := showAnts(time.Duration(closeAfterS) * time.Second); err != nil {
-			log.Printf("蚂蚁爬屏没能显示：%v", err)
+	if curCake {
+		tgt := cakeTarget{
+			x:  float64(x) + curCakeLayout.centerX,
+			y:  float64(y) + curCakeLayout.centerY,
+			r:  curCakeLayout.radius,
+			rx: curCakeLayout.rimX,
+			ry: curCakeLayout.rimY,
+		}
+		if err := showAnts(duration, tgt); err != nil {
+			log.Printf("蚂蚁吃蛋糕没能显示：%v", err)
 		}
 	}
 	return nil
@@ -465,7 +503,12 @@ func refreshForce(hwnd syscall.Handle) {
 	}
 	if s := countdownText(left); s != curCountdown {
 		curCountdown = s
-		if err := paint(hwnd, curLayout, curX, curY, false); err != nil {
+		if curCake {
+			eat := cakeEatProgress(time.Since(curPopupStart), curPopupDuration)
+			if err := paintCake(hwnd, curCakeLayout, curX, curY, eat, false); err != nil {
+				log.Printf("刷新倒计时失败：%v", err)
+			}
+		} else if err := paint(hwnd, curLayout, curX, curY, false); err != nil {
 			log.Printf("刷新倒计时失败：%v", err)
 		}
 	}
@@ -481,6 +524,14 @@ func refreshForce(hwnd syscall.Handle) {
 // 减掉卡片的内部偏移，才是位图的真实左上角。
 // 工作区（wa）已经排除了任务栏，所以贴底时不会压到任务栏上。
 func anchorPos(l layout, position string) (int, int) {
+	return anchorPosGeneric(l.cardW, l.cardH, l.cardX, l.cardY, l.scale, position)
+}
+
+func anchorPosCake(l cakeLayout, position string) (int, int) {
+	return anchorPosGeneric(cakeCanvasW*l.scale, cakeCanvasH*l.scale, l.cardX, l.cardY, l.scale, position)
+}
+
+func anchorPosGeneric(cw, ch, bmCardX, bmCardY, scale float64, position string) (int, int) {
 	var wa smallRect
 	pSystemParametersInfoW.Call(spiGetWorkAre, 0, uintptr(unsafe.Pointer(&wa)), 0)
 
@@ -489,8 +540,7 @@ func anchorPos(l layout, position string) (int, int) {
 	workW := float64(wa.right - wa.left)
 	workH := float64(wa.bottom - wa.top)
 
-	gap := cardGap * curScale
-	cw, ch := l.cardW, l.cardH
+	gap := cardGap * scale
 
 	centerL := workL + (workW-cw)/2
 	centerT := workT + (workH-ch)/2
@@ -518,7 +568,108 @@ func anchorPos(l layout, position string) (int, int) {
 		left, top = centerL, centerT
 	}
 
-	return int(math.Round(left - l.cardX)), int(math.Round(top - l.cardY))
+	return int(math.Round(left - bmCardX)), int(math.Round(top - bmCardY))
+}
+
+// paintCake 把被啃到 eat 程度的蛋糕 + 文字渲染进分层窗口。
+// 文字只留在还没被吃掉的奶油牌匾上，所以蚂蚁啃到字时，字也跟着一点点消失。
+func paintCake(hwnd syscall.Handle, l cakeLayout, x, y int, eat float64, verbose bool) error {
+	screen, _, _ := pGetDC.Call(0)
+	if screen == 0 {
+		return fmt.Errorf("获取屏幕 DC 失败")
+	}
+	defer pReleaseDC.Call(0, screen)
+
+	mem, _, _ := pCreateCompatibleDC.Call(screen)
+	if mem == 0 {
+		return fmt.Errorf("创建内存 DC 失败")
+	}
+	defer pDeleteDC.Call(mem)
+
+	bi := bitmapInfoHeader{
+		biSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		biWidth:       int32(l.w),
+		biHeight:      -int32(l.h),
+		biPlanes:      1,
+		biBitCount:    32,
+		biCompression: 0,
+	}
+	var bits unsafe.Pointer
+	hbm, _, _ := pCreateDIBSection.Call(mem, uintptr(unsafe.Pointer(&bi)), 0,
+		uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if hbm == 0 || bits == nil {
+		return fmt.Errorf("创建蛋糕位图失败")
+	}
+	defer pDeleteObject.Call(hbm)
+
+	old, _, _ := pSelectObject.Call(mem, hbm)
+	defer pSelectObject.Call(mem, old)
+
+	base, alpha, plaque := l.renderCake(eat, curCakeBites)
+	dst := unsafe.Slice((*byte)(bits), l.w*l.h*4)
+	copy(dst, base)
+
+	drawCakeTexts(mem, l, curTitle, curMsg, curCountdown)
+	if verbose {
+		log.Printf("[cake] 位图=%dx%d 缩放=%.2f 强制=%v", l.w, l.h, l.scale, curForce)
+	}
+
+	// GDI 画字会破坏 alpha；按牌匾剩余覆盖率裁掉已被啃掉的字
+	for i, a := range alpha {
+		m := plaque[i]
+		if m == 0 {
+			copy(dst[i*4:i*4+4], base[i*4:i*4+4])
+			continue
+		}
+		dst[i*4+3] = a
+		if m < 255 {
+			f := float64(m) / 255
+			inv := 1 - f
+			for c := 0; c < 3; c++ {
+				dst[i*4+c] = toByte(float64(dst[i*4+c])*f + float64(base[i*4+c])*inv)
+			}
+		}
+	}
+
+	dstPt := pointT{int32(x), int32(y)}
+	sz := sizeT{int32(l.w), int32(l.h)}
+	var srcPt pointT
+	blend := blendFunction{blendOp: 0, sourceConstantAlpha: 255, alphaFormat: 1}
+	ok, _, uerr := pUpdateLayeredWindow.Call(uintptr(hwnd), screen,
+		uintptr(unsafe.Pointer(&dstPt)), uintptr(unsafe.Pointer(&sz)),
+		mem, uintptr(unsafe.Pointer(&srcPt)), 0,
+		uintptr(unsafe.Pointer(&blend)), 2)
+	if ok == 0 {
+		return fmt.Errorf("绘制蛋糕失败：%v", uerr)
+	}
+	return nil
+}
+
+func drawCakeTexts(hdc uintptr, l cakeLayout, title, body, hint string) {
+	pSetBkMode.Call(hdc, translucent)
+	if l.hasTitle {
+		f := makeFont(-15, 600, l.scale)
+		old, _, _ := pSelectObject.Call(hdc, f)
+		pSetTextColor.Call(hdc, rgb(0x3E, 0x2A, 0x1E))
+		drawText(hdc, title, &l.titleR, dtLeft|dtCenterV|dtSingleLine|dtNoPrefix|dtEndEllipsis)
+		pSelectObject.Call(hdc, old)
+		pDeleteObject.Call(f)
+	}
+	f := makeFont(-13, 400, l.scale)
+	old, _, _ := pSelectObject.Call(hdc, f)
+	pSetTextColor.Call(hdc, rgb(0x6B, 0x4B, 0x39))
+	drawText(hdc, body, &l.bodyR, dtLeft|dtWordBreak|dtNoPrefix)
+	pSelectObject.Call(hdc, old)
+	pDeleteObject.Call(f)
+
+	if l.hasHint {
+		f := makeFont(-11, 400, l.scale)
+		old, _, _ := pSelectObject.Call(hdc, f)
+		pSetTextColor.Call(hdc, rgb(0x9A, 0x7B, 0x63))
+		drawText(hdc, hint, &l.hintR, dtRight|dtCenterV|dtSingleLine|dtNoPrefix)
+		pSelectObject.Call(hdc, old)
+		pDeleteObject.Call(f)
+	}
 }
 
 // paint 把整张卡片渲染进 32 位 DIB，再用 UpdateLayeredWindow 贴到屏幕上。
@@ -767,9 +918,18 @@ func wndProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
 		case timerTick:
 			// 强制休息的心跳：刷倒计时 + 重申置顶
 			refreshForce(hwnd)
+		case timerCake:
+			// 蛋糕被啃食的渐进重绘，到点前正好吃光
+			if curCake {
+				eat := cakeEatProgress(time.Since(curPopupStart), curPopupDuration)
+				if err := paintCake(hwnd, curCakeLayout, curX, curY, eat, false); err != nil {
+					log.Printf("刷新蛋糕失败：%v", err)
+				}
+			}
 		default:
 			pKillTimer.Call(uintptr(hwnd), timerClose)
 			pKillTimer.Call(uintptr(hwnd), timerTick)
+			pKillTimer.Call(uintptr(hwnd), timerCake)
 			pDestroyWindow.Call(uintptr(hwnd))
 		}
 		return 0
@@ -800,7 +960,7 @@ func wndProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
 		// 蚂蚁层跟着卡片一起走，不会出现"卡片没了蚂蚁还在爬"。
 		stopAnts()
 		atomic.StoreUintptr(&curHwnd, 0)
-		curForce, curCountdown = false, ""
+		curForce, curCountdown, curCake = false, "", false
 		pPostQuitMessage.Call(0)
 		return 0
 	}

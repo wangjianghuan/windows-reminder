@@ -332,7 +332,7 @@ func printTodaySchedule(cfg Config) {
 	if cfg.ForceRest {
 		log.Printf("强制休息：开启，卡片会停留 %d 秒，期间点不掉也关不掉", cfg.CloseAfter)
 	}
-	log.Printf("蚂蚁爬屏：%s（%d 只，鼠标穿透，跟随卡片消失）",
+	log.Printf("蚂蚁吃蛋糕：%s（%d 只，鼠标穿透，到点把蛋糕啃光）",
 		map[bool]string{true: "开启", false: "关闭"}[cfg.Ants], antCount)
 	if next, win, ok := NextReminder(cfg, time.Now()); ok {
 		log.Printf("下一次：%s → %s", next.Format("01-02 15:04"), win.ResolveMessage(cfg.Message))
@@ -458,7 +458,7 @@ func handleTest(store *Store) http.HandlerFunc {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		log.Printf("已发送测试通知（%s，蚂蚁爬屏=%v）：%s", positionLabel(pos), ants, msg)
+		log.Printf("已发送测试通知（%s，蚂蚁吃蛋糕=%v）：%s", positionLabel(pos), ants, msg)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }

@@ -44,11 +44,14 @@ var (
 	antRng                      *rand.Rand
 	antStart                    time.Time
 	antDuration                 time.Duration
+	antTargetX, antTargetY      float64 // 蛋糕中心在蚂蚁层位图中的坐标
+	antCakeR                    float64 // 完整蛋糕的近似半径（兼容）
+	antRimX, antRimY            float64 // 完整蛋糕外沿椭圆半径
 )
 
-// showAnts 在卡片之上铺一层爬满蚂蚁的透明窗口。
-// duration 用卡片的停留秒数，这样两者同时消失（蚂蚁会提前 0.9 秒开始淡出）。
-func showAnts(duration time.Duration) error {
+// showAnts 在蛋糕卡片之上铺一层全屏透明蚂蚁窗口。
+// duration 用卡片的停留秒数，两者同时消失；target 告诉蚂蚁往哪块蛋糕聚拢。
+func showAnts(duration time.Duration, target cakeTarget) error {
 	if duration <= 0 {
 		duration = time.Duration(defaultCloseAfter) * time.Second
 	}
@@ -117,6 +120,9 @@ func showAnts(duration time.Duration) error {
 	antAnts = newAnts(antW, antH, curScale, antRng, spawnWindowFor(duration))
 	antStart = time.Now()
 	antDuration = duration
+	antTargetX = target.x - float64(antX)
+	antTargetY = target.y - float64(antY)
+	antCakeR, antRimX, antRimY = target.r, target.rx, target.ry
 
 	// 先画第一帧再显示，避免闪一下空白窗口
 	drawAnts(antBits, antW, antH, antSprites, antAnts)
@@ -129,9 +135,16 @@ func showAnts(duration time.Duration) error {
 }
 
 // tickAnts 推进一帧：更新位置 → 重画整张位图 → 提交到屏幕。
+// 蛋糕被啃得越小，蚂蚁的聚集半径也跟着缩小，始终贴着蛋糕边缘吃。
 func tickAnts(hwnd uintptr) {
 	elapsed := time.Since(antStart)
-	stepAnts(antAnts, float64(antFrameMS)/1000, elapsed.Seconds(), antW, antH, antRng)
+	eat := cakeEatProgress(elapsed, antDuration)
+	k := cakeScaleFor(eat)
+	tgt := cakeTarget{
+		x: antTargetX, y: antTargetY,
+		r: antCakeR * k, rx: antRimX * k, ry: antRimY * k,
+	}
+	stepAnts(antAnts, float64(antFrameMS)/1000, elapsed.Seconds(), antW, antH, antRng, &tgt)
 	drawAnts(antBits, antW, antH, antSprites, antAnts)
 	paintAnts(hwnd)
 	// 到点后由卡片的关闭定时器负责销毁；这里只把透明度降到 0，衔接得更自然。
